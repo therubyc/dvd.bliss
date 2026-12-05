@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dvd.bliss · Blissfinder</title>
+<style>
+:root{color-scheme:dark;--shell:#10151b;--panel:#1a2229;--screen:#101b1e;--line:#35464a;--text:#eef0e5;--mute:#a7b3ac;--mint:#9ae2d4;--acid:#dbff88;--ember:#ffad7b}
+*{box-sizing:border-box}body{margin:0;background:#0b0e13;color:var(--text);font:13px system-ui,sans-serif}
+main{width:min(1190px,100% - 34px);margin:32px auto;background:var(--shell);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 70px #0006}
+header{display:flex;align-items:center;gap:24px;padding:20px 24px;background:#1f2931;border-bottom:1px solid var(--line)}
+h1{font-size:35px;letter-spacing:-.07em;margin:0;color:var(--acid)}h2{font:600 14px ui-monospace,monospace;letter-spacing:.07em;margin:0}
+header p,.meta,small,.meter{font:11px ui-monospace,monospace;color:var(--mute);letter-spacing:.045em}
+header .selector{margin-left:auto}button,select{background:#293740;color:var(--text);border:1px solid var(--line);border-radius:5px;font:inherit;padding:8px 11px}button:hover,select:hover{border-color:var(--mint)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acid);outline-offset:3px}button:disabled{opacity:.45}button.primary{color:#141b11;background:var(--acid);font-weight:730}button.read{color:var(--mint)}button.print{color:var(--ember)}
+.bank{display:grid;grid-template-columns:198px minmax(0,1fr) 215px;gap:14px;margin:17px}
+.panel{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:14px}
+.lane{background:var(--screen)}.heading,.row,.footer,.sample-buttons{display:flex;align-items:center;justify-content:space-between;gap:8px}.heading{margin-bottom:12px}
+.fields{display:grid;grid-template-columns:1fr;gap:10px;margin-top:18px}.field{display:grid;grid-template-columns:1fr max-content;gap:2px 6px;font:11px ui-monospace,monospace;color:var(--mute)}output{color:var(--mint);font-variant-numeric:tabular-nums}input[type=range]{width:100%;margin:1px 0;grid-column:span 2;accent-color:var(--mint)}input[type=checkbox]{accent-color:var(--acid)}
+select{width:100%;font-size:12px}.selector{min-width:160px}.lane .selector{min-width:100px;width:100px}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.step{display:flex;justify-content:space-between;align-items:center;gap:5px;background:#1d2b2e;border:1px solid var(--line);padding:3px 8px;border-radius:4px}.step select{border:0;background:transparent;color:inherit;font:600 17px ui-monospace,monospace;padding:4px 1px}.step.active{border-color:var(--acid);color:var(--acid);background:#26372b}.step.editing{box-shadow:inset 0 -2px var(--mint)}
+#graph,#trace,#wave{display:block;width:100%;touch-action:none}#graph{height:clamp(195px,25vw,270px)}#trace{height:71px;background:var(--screen);border-radius:4px}#wave{height:31px;background:var(--screen);border-radius:4px;margin:10px 0;cursor:pointer}
+.bottom{display:grid;grid-template-columns:1.05fr .75fr 1.4fr;gap:14px;margin:0 17px 17px}
+.bottom .fields{margin-top:8px}.bottom .panel{min-width:0}.bottom .meta{white-space:nowrap} .sample-buttons>*{min-width:0}.checks{display:flex;gap:12px;margin:12px 0 0}.checks label{white-space:nowrap;color:var(--mute);font:11px ui-monospace,monospace}
+.footer{margin:0 17px 8px;justify-content:flex-start}#status{min-height:18px;color:var(--mute);flex:1}
+#keys{display:flex;margin:0 17px 17px;height:53px;overflow:hidden;border-radius:5px;user-select:none;touch-action:none}
+.key{flex:1;border:1px solid #536259;border-radius:0 0 3px 3px;background:#cfd4c7;color:#27312b;padding:0 0 5px;display:grid;align-content:end;font:10px ui-monospace,monospace;min-width:0}
+.key.black{background:#283134;color:#bec8bd;border-color:#404c48;flex:.84}.key.on{background:var(--acid);color:#182216}
+@media(max-width:850px){.bank{grid-template-columns:1fr 1fr}.lane{grid-column:1/-1;grid-row:1}.bottom{grid-template-columns:1fr 1fr}.bottom .panel:last-child{grid-column:span 2}.fields{grid-template-columns:1fr 1fr}.bottom .fields{grid-template-columns:1fr}}
+@media(max-width:510px){main{width:100%;margin:0;border-radius:0}.bank,.bottom{gap:7px;margin:9px}.panel{padding:9px}header{gap:8px;padding:12px;flex-wrap:wrap}header p{display:none}.fields{grid-template-columns:1fr}.sample-buttons{flex-wrap:wrap}.footer{flex-wrap:wrap}#status{flex-basis:100%}}
+</style>
+<main>
+<header>
+<h1>dvd.bliss</h1><p>BLISSFINDER <span aria-hidden="true">/</span> BROWSER-PROTOTYP</p>
+<label class="selector"><span class="meta">PRESET</span><select id="preset" aria-label="Preset"></select></label>
+</header>
+<div class="bank">
+<section class="panel"><div class="heading"><h2>TONE</h2></div><div class="fields" id="toneFields"></div></section>
+<section class="panel lane">
+<div class="heading"><h2>CHORD LANE</h2><label class="selector"><select id="beats" aria-label="Step length"><option value="1">1 Beat</option><option value="2">2 Beats</option><option value="4" selected>1 Takt</option></select></label></div>
+<div class="steps" id="steps"></div>
+<svg id="graph" role="img" aria-label="Voicings und Stimmführung" viewBox="0 0 560 240" preserveAspectRatio="none"></svg>
+<small>Noten ziehen · Rechtsklick schaltet eine Stimme stumm</small>
+<div class="checks"><label><input id="bass" type="checkbox" checked> Bass</label><label><input id="stabs" type="checkbox"> Stabs</label><label><input id="autoRead" type="checkbox" checked> Auto Read</label></div>
+</section>
+<section class="panel"><div class="heading"><h2>SWEEP</h2></div>
+<select id="filter" aria-label="Sweep shape"><option value="0">Open</option><option value="1">Hollow</option><option value="2">Formant</option></select>
+<div class="fields" id="sweepFields"></div>
+</section>
+</div>
+<div class="bottom">
+<section class="panel"><div class="heading"><h2>READ</h2><button class="read" id="read">Read</button></div><svg id="trace" role="img" aria-label="Gemessene Resonanzen" viewBox="0 0 230 60" preserveAspectRatio="none"></svg><div class="fields" id="readFields"></div></section>
+<section class="panel"><div class="heading"><h2>DEPTH</h2></div><select id="fx" aria-label="Raum"><option value="0">Rack Chorus</option><option value="1" selected>Dub Room</option><option value="2">Glass Bloom</option></select><div class="fields" id="fxFields"></div></section>
+<section class="panel"><div class="heading"><h2>PRINT</h2><small id="round">Runde ausstehend</small></div>
+<div class="sample-buttons"><button id="print" class="print">Print</button><button id="load">WAV laden</button><button id="save" disabled>WAV exportieren</button></div>
+<svg id="wave" role="button" tabindex="0" aria-label="Stab-Slice wählen" viewBox="0 0 300 30" preserveAspectRatio="none"></svg>
+<div class="row"><select id="sampleMode" aria-label="Sample-Modus"><option>off</option><option>loop</option><option>stab</option><option>layer</option></select><label class="meta" style="white-space:nowrap"><input type="checkbox" id="wet" checked> Print FX</label></div>
+<div class="fields" id="sampleFields"></div>
+<input id="file" type="file" accept=".wav,audio/wav" hidden></section>
+</div>
+<div class="footer"><button class="primary" id="play">Play C</button><button id="midi">MIDI verbinden</button><span id="status" role="status">Play C hält einen Akkord. A–A–A–B läuft bei 124 BPM.</span></div>
+<div id="keys" aria-label="Klaviatur"></div>
+</main>
+<script id="bliss-wasm" type="application/octet-stream">__WASM__</script>
+<script id="bliss-worklet" type="text/plain">__WORKLET__</script>
+<script>
+__UI__
+</script>
+</html>

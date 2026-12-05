@@ -1,0 +1,660 @@
+#include "../Source/Plugin.h"
+#include <iostream>
+
+namespace
+{
+constexpr int blockSize = 256;
+constexpr double rate = 48000.0;
+
+void require(bool condition, const char* message)
+{
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+float energy(const juce::AudioBuffer<float>& block)
+{
+    return block.getRMSLevel(0, 0, block.getNumSamples());
+}
+
+void renderBank(int first, int end, const juce::String& destination)
+{
+    const bool genre = first >= 56;
+    const bool matrix = first >= 30 && !genre;
+    const bool response = first >= 48 && !genre;
+    const bool dual = first == 26;
+    const int perVoice = static_cast<int>(rate * (matrix && !response ? 4 : dual ? 8 : 5));
+    const auto names = BlissProcessor::presetNames();
+    juce::AudioBuffer<float> bank(2, destination.isEmpty() ? 0 : (end - first) * perVoice);
+    for (int index = first; index < end; ++index)
+    {
+        BlissProcessor patch;
+        patch.prepareToPlay(rate, blockSize);
+        patch.loadPreset(index);
+        patch.set("bpm", 124.0f);
+        patch.set("slotLength", std::min(patch.get("slotLength"), 1.0f));
+        require(patch.get("rack") == 1.0f, "Rack patch did not activate its circuit");
+        juce::AudioBuffer<float> block(2, blockSize), segment(2, perVoice);
+        juce::MidiBuffer midi;
+        float maximum = 0.0f;
+        const bool phrase = index >= 18 && !matrix && patch.get("mode") > 1.5f;
+        const auto matrixMode = static_cast<bliss::PlayMode>(static_cast<int>(patch.get("playMode")));
+        const std::array<int, 8> bassLine {36, 36, 43, 39, 36, 46, 43, 39};
+        const std::array<int, 8> onsets {0, 17300, 33300, 57800, 92000, 115500, 140000, 171200};
+        for (int offset = 0; offset < perVoice; offset += blockSize)
+        {
+            midi.clear();
+            const auto note = [&](int position, int key, float velocity)
+            {
+                if (position >= offset && position < offset + blockSize)
+                {
+                    if (velocity > 0.0f)
+                        midi.addEvent(juce::MidiMessage::noteOn(1, key, velocity), position - offset);
+                    else
+                        midi.addEvent(juce::MidiMessage::noteOff(1, key), position - offset);
+                }
+            };
+            if (genre)
+            {
+                if (patch.get("mode") > 1.5f)
+                {
+                    constexpr std::array<int, 8> organHits {0, 15100, 32800, 61000, 99000, 117500, 151300, 180000};
+                    for (std::size_t hit = 0; hit < organHits.size(); ++hit)
+                    {
+                        note(organHits[hit], 55, hit % 2 == 0 ? .9f : .65f);
+                        note(organHits[hit] + 5300, 55, 0.0f);
+                    }
+                }
+                else
+                {
+                    note(0, 48, .82f);
+                    note(220000, 48, 0.0f);
+                }
+            }
+            else if (matrix)
+            {
+                if (matrixMode == bliss::PlayMode::mono)
+                {
+                    for (std::size_t hit = 0; hit < bassLine.size(); ++hit)
+                    {
+                        const int key = bassLine[hit] + (index == 37 ? 24 : 0);
+                        const float velocity = response ? (hit < 4 ? .35f : .94f) : (hit % 2 == 0 ? .9f : .68f);
+                        note(onsets[hit], key, velocity);
+                        note(onsets[hit] + (hit % 3 == 2 ? 10300 : 7200), key, 0.0f);
+                    }
+                }
+                else if (matrixMode >= bliss::PlayMode::up)
+                {
+                    note(0, 45, response ? .38f : .81f); note(95000, 45, 0.0f);
+                    note(96000, 48, response ? .94f : .85f); note(response ? 214000 : 174000, 48, 0.0f);
+                }
+                else
+                {
+                    for (const int key : {48, 55, 62})
+                    {
+                        note(0, key, response ? .31f : .71f); note(99500, key, 0.0f);
+                        const int next = key + (!response && key == 55 ? 2 : 0);
+                        note(102000, next, response ? .96f : .78f);
+                        note(response ? 218000 : 171000, next, 0.0f);
+                    }
+                }
+                if (response)
+                {
+                    constexpr int wheelStart = 155000;
+                    constexpr int pressureStart = 174000;
+                    if (wheelStart >= offset && wheelStart < offset + blockSize)
+                        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 88), wheelStart - offset);
+                    if (pressureStart >= offset && pressureStart < offset + blockSize)
+                        midi.addEvent(juce::MidiMessage::channelPressureChange(1, 77), pressureStart - offset);
+                }
+            }
+            else if (phrase)
+            {
+                const auto hits = dual ? 2 * onsets.size() : onsets.size();
+                for (std::size_t hit = 0; hit < hits; ++hit)
+                {
+                    const int barOffset = hit >= onsets.size() ? 185806 : 0;
+                    const int start = onsets[hit % onsets.size()] + barOffset - offset;
+                    const int endOfNote = start + 11300;
+                    const int key = hit % 4 == 3 ? 46 : 48;
+                    if (start >= 0 && start < blockSize)
+                        midi.addEvent(juce::MidiMessage::noteOn(1, key, hit % 2 == 0 ? 0.91f : 0.78f), start);
+                    if (endOfNote >= 0 && endOfNote < blockSize)
+                        midi.addEvent(juce::MidiMessage::noteOff(1, key), endOfNote);
+                }
+            }
+            else
+            {
+                if (offset == 0)
+                    midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.86f), 0);
+                const int release = dual ? perVoice - 18000 : 209000;
+                if (offset <= release && offset + blockSize > release)
+                    midi.addEvent(juce::MidiMessage::noteOff(1, 48), release - offset);
+            }
+            patch.processBlock(block, midi);
+            for (int i = 0; i < blockSize; ++i)
+            {
+                const auto left = block.getSample(0, i);
+                const auto right = block.getSample(1, i);
+                require(std::isfinite(left) && std::isfinite(right), "Nonfinite Rack sample");
+                maximum = std::max(maximum, std::max(std::abs(left), std::abs(right)));
+            }
+            const int count = std::min(blockSize, perVoice - offset);
+            for (int channel = 0; channel < 2; ++channel)
+                segment.copyFrom(channel, offset, block, channel, 0, count);
+        }
+        std::cout << names[index] << " peak " << maximum << '\n';
+        require(maximum > 0.025f && maximum < 0.96f, "Rack patch too quiet or clipped");
+        if (!destination.isEmpty())
+        {
+            segment.applyGain(std::min(1.9f, 0.53f / maximum));
+            segment.applyGainRamp(perVoice - 9000, 9000, 1.0f, 0.0f);
+            for (int channel = 0; channel < 2; ++channel)
+                bank.copyFrom(channel, (index - first) * perVoice, segment, channel, 0, perVoice);
+        }
+    }
+    if (!destination.isEmpty())
+    {
+        const auto path = juce::File::getCurrentWorkingDirectory().getChildFile(destination);
+        require(!path.existsAsFile(), "Bank demo path already exists");
+        std::unique_ptr<juce::OutputStream> stream = path.createOutputStream();
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor(stream,
+            juce::AudioFormatWriterOptions().withSampleRate(rate).withNumChannels(2).withBitsPerSample(24));
+        require(writer && writer->writeFromAudioSampleBuffer(bank, 0, bank.getNumSamples()), "Bank render failed");
+    }
+}
+
+
+void testSweepDeck()
+{
+    using namespace bliss;
+    const auto points = makeSweep(0);
+    require(evaluateSweep(points, 0, SweepShape::smooth) > .9f, "Sweep lost its transient");
+    require(evaluateSweep(points, 0, SweepShape::reverse) < .1f, "Reverse sweep starts from wrong endpoint");
+    require(evaluateSweep(points, 1, SweepShape::pingPong) > .9f, "Ping pong did not return");
+    BlissProcessor patch;
+    patch.prepareToPlay(rate, blockSize);
+    patch.loadPreset(18);
+    patch.set("depth", 0);
+    patch.set("release", .03f);
+    patch.set("drawSlew", .15f);
+    patch.set("gateMs", 80);
+    patch.set("drawTime", 150);
+    patch.set(BlissProcessor::sweepId(8), .823f);
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 48, .9f), 0);
+    patch.processBlock(block, midi);
+    const auto firstPhase = patch.sweepPlayhead.load();
+    require(firstPhase > 0 && firstPhase < .05f, "MIDI sweep failed to begin at note-on");
+    float peak = block.getMagnitude(0, 0, blockSize);
+    for (int i = 0; i < 38; ++i)
+    {
+        midi.clear();
+        patch.processBlock(block, midi);
+        peak = std::max(peak, block.getMagnitude(0, 0, blockSize));
+    }
+    require(patch.sweepPlayhead.load() > .99f, "Note sweep did not reach its last point");
+    require(peak > .05f && energy(block) < .002f, "Timed stab did not close under a held key");
+    juce::MemoryBlock state;
+    patch.getStateInformation(state);
+    BlissProcessor restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    require(std::abs(restored.get(BlissProcessor::sweepId(8)) - .823f) < .001f, "Drawn curve did not survive state recall");
+    require(restored.get("gateMs") == 80, "Stab gate did not survive state recall");
+}
+
+
+void testDualSweep()
+{
+    BlissProcessor patch;
+    patch.prepareToPlay(rate, blockSize);
+    patch.loadPreset(26);
+    patch.set("bpm", 120.0f);
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 48, .9f), 0);
+    patch.processBlock(block, midi);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOff(1, 48), 0);
+    patch.processBlock(block, midi);
+    midi.clear();
+    for (int i = 0; i < 80; ++i)
+        patch.processBlock(block, midi);
+    const auto phaseBefore = patch.driftPlayhead.load();
+    require(phaseBefore > .048f && phaseBefore < .065f, "B grid did not run through the note gap");
+    require(patch.sweepPlayhead.load() > .99f, "A did not finish its one-shot sweep");
+    midi.addEvent(juce::MidiMessage::noteOn(1, 48, .9f), 0);
+    patch.processBlock(block, midi);
+    require(patch.sweepPlayhead.load() < .04f, "A did not retrigger with the next note");
+    require(patch.driftPlayhead.load() > phaseBefore, "B reset on MIDI note-on");
+
+    patch.set(BlissProcessor::sweepId(8, true), .243f);
+    patch.set("driftPitch", -9);
+    juce::MemoryBlock state;
+    patch.getStateInformation(state);
+    BlissProcessor recalled;
+    recalled.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    require(std::abs(recalled.get(BlissProcessor::sweepId(8, true)) - .243f) < .001f, "B points did not survive state recall");
+    require(std::abs(recalled.get("driftPitch") + 9.0f) < .001f, "Signed B destination did not survive state recall");
+    recalled.loadPreset(18);
+    require(recalled.get("driftOn") == 0, "Previous Sweep preset inherited B modulation");
+
+    const auto signalDifference = [](const char* route, float depth)
+    {
+        BlissProcessor off, on;
+        for (auto* p : {&off, &on})
+        {
+            p->prepareToPlay(rate, blockSize);
+            p->loadPreset(26);
+            p->set("driftPitch", 0);
+            p->set("driftFeedback", 0);
+            p->set("driftMix", 0);
+            p->set("filterMix", .55f);
+            for (int i = 0; i < bliss::sweepPoints; ++i)
+                p->set(BlissProcessor::sweepId(i, true), .95f);
+        }
+        on.set(route, depth);
+        juce::AudioBuffer<float> dry(2, blockSize), moved(2, blockSize);
+        float difference = 0;
+        for (int i = 0; i < 45; ++i)
+        {
+            juce::MidiBuffer notes, copy;
+            if (i == 0)
+                notes.addEvent(juce::MidiMessage::noteOn(1, 48, .9f), 0);
+            copy = notes;
+            off.processBlock(dry, notes);
+            on.processBlock(moved, copy);
+            dry.addFrom(0, 0, moved, 0, 0, blockSize, -1.0f);
+            difference = std::max(difference, energy(dry));
+        }
+        return difference;
+    };
+    require(signalDifference("driftPitch", 12) > .01f, "B was inaudible at comb pitch");
+    require(signalDifference("driftFeedback", .4f) > .01f, "B was inaudible at feedback");
+    require(signalDifference("driftMix", -.45f) > .01f, "B was inaudible at filter mix");
+}
+
+
+void testMatrixAndPrint()
+{
+    using bliss::PlayMode;
+    const std::array<std::array<int, 5>, 3> expected {{
+        {48, 55, 63, 48, 55}, {63, 55, 48, 63, 55}, {48, 55, 63, 55, 48}
+    }};
+    for (int direction = 0; direction < 3; ++direction)
+    {
+        BlissProcessor patch;
+        patch.prepareToPlay(rate, blockSize);
+        patch.loadPreset(30);
+        patch.set("bpm", 120.0f);
+        patch.set("mode", 0);
+        patch.set("playMode", static_cast<float>(static_cast<int>(PlayMode::up) + direction));
+        patch.set("arpDivision", 0);
+        patch.set("arpOctaves", 0);
+        patch.set("arpGate", .42f);
+        juce::AudioBuffer<float> block(2, blockSize);
+        std::array<int, 5> observed {};
+        std::size_t written = 0;
+        int previous = -1;
+        for (int i = 0; i < 160 && written < observed.size(); ++i)
+        {
+            juce::MidiBuffer notes;
+            if (i == 0)
+                for (const int key : {48, 55, 63})
+                    notes.addEvent(juce::MidiMessage::noteOn(1, key, .87f), 0);
+            patch.processBlock(block, notes);
+            const auto current = patch.arpeggiatedNote.load();
+            if (current >= 0 && current != previous)
+                observed[written++] = current;
+            previous = current;
+        }
+        require(observed == expected[static_cast<std::size_t>(direction)], "Unexpected arpeggiator voicing order");
+    }
+
+    BlissProcessor original;
+    original.prepareToPlay(rate, blockSize);
+    original.loadPreset(18);
+    require(!original.printStab(0), "Print accepted an empty take");
+    juce::AudioBuffer<float> block(2, blockSize);
+    for (int hit = 0; hit < PrintPads::count; ++hit)
+    {
+        for (int i = 0; i < 52; ++i)
+        {
+            juce::MidiBuffer midi;
+            if (i == 0)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 45 + hit, .91f), 13);
+            if (i == 30)
+                midi.addEvent(juce::MidiMessage::noteOff(1, 45 + hit), 0);
+            original.processBlock(block, midi);
+        }
+        require(original.printStab(hit) && original.hasPad(hit), "The latest stab did not reach its pad");
+    }
+    original.set("padsOnly", 1.0f);
+    juce::MemoryBlock state;
+    original.getStateInformation(state);
+    BlissProcessor restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    restored.prepareToPlay(rate, blockSize);
+    require(restored.get("padsOnly") > .5f, "Pad isolation was lost on state recall");
+    for (int pad = 0; pad < PrintPads::count; ++pad)
+        require(restored.hasPad(pad), "Recorded pad was lost on state recall");
+
+    juce::MidiBuffer events;
+    events.addEvent(juce::MidiMessage::noteOn(1, 48, .87f), 0);
+    restored.processBlock(block, events);
+    require(block.getMagnitude(0, 0, blockSize) == 0.0f, "Pad isolation leaked a synth note");
+    events.clear();
+    events.addEvent(juce::MidiMessage::noteOn(PrintPads::midiChannel, PrintPads::firstNote + 2, .95f), 80);
+    restored.processBlock(block, events);
+    require(block.getMagnitude(0, 0, 80) == 0.0f, "Pad playback ignored the MIDI event offset");
+    float peak = block.getMagnitude(0, 80, blockSize - 80);
+    for (int i = 0; i < 35; ++i)
+    {
+        events.clear();
+        restored.processBlock(block, events);
+        peak = std::max(peak, block.getMagnitude(0, 0, blockSize));
+    }
+    require(peak > .025f, "A loaded pad did not replay by MIDI");
+}
+
+
+void testModulationMatrix()
+{
+    using namespace bliss;
+    const std::array<float, trackingPoints> curve {-1.0f, .5f, 0.0f, .2f, .9f};
+    require(std::abs(trackingValue(curve, .125f) + .25f) < .001f, "Tracking did not interpolate between points");
+    require(trackingValue(curve, 1.0f) == .9f, "Tracking dropped the final point");
+
+    ModSettings settings;
+    settings.lfos = {{{.31f, LfoWave::square}, {.67f, LfoWave::triangle}}};
+    settings.attack = .3f;
+    settings.release = .4f;
+    settings.trackingInput = TrackingInput::velocity;
+    settings.tracking = {-1.0f, -.5f, 0.0f, .55f, 1.0f};
+    settings.routes[0] = {ModSource::lfo1, ModTarget::pulse, .4f};
+    settings.routes[1] = {ModSource::lfo2, ModTarget::pan, .5f};
+    settings.routes[2] = {ModSource::env3, ModTarget::ring, .6f};
+    settings.routes[3] = {ModSource::tracking, ModTarget::noise, .8f};
+    VoiceMod voice;
+    for (int i = 0; i < 10; ++i)
+        voice.advance(settings, true, .01f, .25f, 48, 0.0f, 0.0f, .5f, .5f);
+    voice.smooth(1.0f);
+    require(voice.at(ModTarget::pulse) > .3f && voice.at(ModTarget::pan) < -.2f, "The LFOs did not route independently");
+    require(voice.at(ModTarget::ring) > .1f && voice.at(ModTarget::ring) < .4f, "Env 3 did not run its attack");
+    require(voice.at(ModTarget::noise) < -.3f, "Tracking route did not apply a bipolar velocity curve");
+    for (int i = 0; i < 45; ++i)
+        voice.advance(settings, false, .01f, .25f, 48, 0.0f, 0.0f, .1f, 0.0f);
+    voice.smooth(1.0f);
+    require(voice.at(ModTarget::ring) < .001f, "Env 3 did not release");
+
+    BlissProcessor patch, reference;
+    for (auto* p : {&patch, &reference})
+    {
+        p->prepareToPlay(rate, blockSize);
+        p->loadPreset(42);
+        p->set("modOn", 1.0f);
+        p->set("depth", 0.0f);
+        p->set(BlissProcessor::modRouteId(8, 0), static_cast<float>(ModSource::wheel));
+        p->set(BlissProcessor::modRouteId(8, 1), static_cast<float>(ModTarget::cutoff));
+        p->set(BlissProcessor::modRouteId(8, 2), .64f);
+        p->set(BlissProcessor::modRouteId(9, 0), static_cast<float>(ModSource::pressure));
+        p->set(BlissProcessor::modRouteId(9, 1), static_cast<float>(ModTarget::ring));
+        p->set(BlissProcessor::modRouteId(9, 2), -.3f);
+        p->set(BlissProcessor::trackPointId(4), .66f);
+    }
+
+    juce::AudioBuffer<float> changed(2, blockSize), clean(2, blockSize);
+    juce::MidiBuffer first, second;
+    first.addEvent(juce::MidiMessage::noteOn(1, 48, .82f), 0);
+    second = first;
+    patch.processBlock(changed, first);
+    reference.processBlock(clean, second);
+    first.clear();
+    second.clear();
+    first.addEvent(juce::MidiMessage::controllerEvent(1, 1, 127), 83);
+    first.addEvent(juce::MidiMessage::channelPressureChange(1, 127), 149);
+    patch.processBlock(changed, first);
+    reference.processBlock(clean, second);
+    changed.addFrom(0, 0, clean, 0, 0, blockSize, -1.0f);
+    require(changed.getMagnitude(0, 0, 83) < .000001f, "Mod-wheel event arrived before its sample offset");
+    require(changed.getMagnitude(0, 83, blockSize - 83) > .002f, "MIDI modulation did not alter audio");
+    require(patch.modMeter[8].load() > .6f && patch.modMeter[9].load() < -.28f, "MIDI expression did not feed matrix slots");
+    first.clear();
+    first.addEvent(juce::MidiMessage::channelPressureChange(1, 0), 0);
+    first.addEvent(juce::MidiMessage::aftertouchChange(1, 48, 100), 75);
+    patch.processBlock(changed, first);
+    require(std::abs(patch.modMeter[9].load() + .3f * 100.0f / 127.0f) < .002f,
+            "Polyphonic aftertouch was not routed to the held voice");
+
+    juce::MemoryBlock state;
+    patch.getStateInformation(state);
+    BlissProcessor recalled;
+    recalled.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    require(std::abs(recalled.get(BlissProcessor::modRouteId(9, 2)) + .3f) < .001f, "Last mod slot was lost on state recall");
+    require(std::abs(recalled.get(BlissProcessor::trackPointId(4)) - .66f) < .001f, "Tracking response was lost on state recall");
+    recalled.loadPreset(42);
+    require(recalled.get("modOn") == 0.0f && recalled.get(BlissProcessor::modRouteId(9, 0)) == 0.0f,
+            "An older factory patch inherited a modulation route");
+}
+
+void testSparkle()
+{
+    bliss::Sparkle effect;
+    effect.prepare(48000.0f);
+    float sideEnergy = 0.0f, tailEnergy = 0.0f;
+    for (int i = 0; i < 18000; ++i)
+    {
+        const float input = i < 8500 ? .4f * std::sin(i * .088f) : 0.0f;
+        const auto wet = effect.process({input,input}, .6f, .08f, true, .8f);
+        require(std::isfinite(wet[0]) && std::isfinite(wet[1]), "Sparkle produced invalid audio");
+        sideEnergy += std::abs(wet[0] - wet[1]);
+        if (i >= 8500)
+            tailEnergy += std::abs(wet[0]);
+    }
+    require(sideEnergy > 1.0f && tailEnergy > 1.0f, "Sparkle return lost stereo delay energy");
+    effect.prepare(96000.0f);
+    for (int i = 0; i < 12000; ++i)
+        require(effect.process({.5f,.5f}, 0.0f, .14f, false, 0.0f) == std::array<float, 2> {},
+                "Disabled Sparkle altered dry playback");
+}
+
+void testGenreMaps()
+{
+    BlissProcessor patch;
+    patch.prepareToPlay(rate, blockSize);
+    require(BlissProcessor::presetNames().size() == 65, "Factory preset count changed");
+    patch.loadPreset(58);
+    require(patch.get("pair") == 6.0f && patch.get("bass") == 0.0f, "Organ preset is not rootless");
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    const auto mask = [](const std::array<int, 4>& notes)
+    {
+        std::array<std::uint64_t, 2> bits {};
+        for (const int note : notes)
+            bits[static_cast<std::size_t>(note / 64)] |= std::uint64_t {1} << (note % 64);
+        return bits;
+    };
+    for (int step = 0; step < 4; ++step)
+    {
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, .85f), 0);
+        patch.processBlock(block, midi);
+        require(patch.soundingKeys() == (step < 3 ? mask({63,67,70,74}) : mask({63,67,68,72})),
+                "Organ map sounded notes different from the displayed voicing");
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+        patch.processBlock(block, midi);
+        require(patch.soundingKeys() == std::array<std::uint64_t, 2> {}, "Released notes still marked active");
+    }
+    const auto open = bliss::makeSweep(8), snap = bliss::makeSweep(11);
+    require(open.front() < open.back() && snap.front() > snap.back(), "New curve shapes are incorrect");
+    auto lane = bliss::SweepLane {};
+    lane.clock = bliss::SweepClock::chordB;
+    lane.division = 2.0;
+    double phase = 0.0;
+    require(bliss::sweepPhase(lane, {0,0,0,0,0,0,4,rate,.5}, phase) == .25f,
+            "B-triggered curve ignores beat subdivision");
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI initialise;
+    try
+    {
+        if (argc == 3 && juce::String(argv[1]) == "--ui-preview")
+        {
+            BlissProcessor preview;
+            std::unique_ptr<juce::AudioProcessorEditor> editor(preview.createEditor());
+            require(editor != nullptr, "Could not open the synth editor");
+            const auto click = [&](const char* title)
+            {
+                for (auto* child : editor->getChildren())
+                    if (auto* button = dynamic_cast<juce::TextButton*>(child);
+                        button && button->getButtonText() == title && button->isVisible())
+                    {
+                        button->onClick();
+                        return;
+                    }
+                throw std::runtime_error(title);
+            };
+            const auto writeImage = [&](const char* name)
+            {
+                const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[2]));
+                require(folder.isDirectory(), "Missing UI preview folder");
+                auto stream = folder.getChildFile(name).createOutputStream();
+                if (stream) { stream->setPosition(0); stream->truncate(); }
+                juce::PNGImageFormat png;
+                require(stream && png.writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds()), *stream),
+                        "Unable to write the editor snapshot");
+            };
+            writeImage("dvd.bliss-v0.9.0-Synth.png");
+            click("OPEN EXTRAS");
+            require(editor->getHeight() > 700, "Extras did not unfold below the synth");
+            click("CLOSE EXTRAS");
+            require(editor->getHeight() < 600, "Extras did not return to the compact editor");
+            click("VOICING");
+            require(preview.get("mode") == 0.0f, "Opening the voicing view enabled chord generation");
+            click("CHORD OFF");
+            require(preview.get("mode") == 1.0f, "Chord switch did not enable voicing");
+            writeImage("dvd.bliss-v0.9.0-Voicing.png");
+            click("SWEEP");
+            click("MATRIX");
+            click("SYNTH");
+            click("CHORD ON");
+            require(preview.get("mode") == 0.0f, "Chord switch did not restore direct MIDI");
+            return 0;
+        }
+        BlissProcessor patch;
+        patch.prepareToPlay(rate, blockSize);
+        require(patch.get("mode") == 0.0f && patch.get("drawOn") == 0.0f
+                && patch.get("core") == static_cast<float>(bliss::FilterCore::low24),
+                "A fresh instance did not start as a direct poly synth");
+        juce::AudioBuffer<float> direct(2, blockSize);
+        juce::MidiBuffer played;
+        played.addEvent(juce::MidiMessage::noteOn(1, 60, .85f), 0);
+        patch.processBlock(direct, played);
+        require(patch.soundingKeys() == std::array<std::uint64_t, 2> {std::uint64_t {1} << 60, 0},
+                "Init Synth expanded the played MIDI pitch");
+        patch.loadPreset(0);
+        patch.prepareToPlay(rate, blockSize);
+        patch.set("bpm", 120.0f);
+        juce::AudioBuffer<float> block(2, blockSize);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.9f), 100);
+        patch.processBlock(block, midi);
+        require(block.getMagnitude(0, 0, 100) == 0.0f, "MIDI note started before its sample offset");
+
+        juce::AudioBuffer<float> demonstration(2, static_cast<int>(rate * 16));
+        demonstration.clear();
+        float loudest = 0.0f;
+        bool visitedB = false, resonated = false;
+        int offset = 0;
+        for (int i = 0; i < 1600; ++i)
+        {
+            midi.clear();
+            patch.processBlock(block, midi);
+            loudest = std::max(loudest, energy(block));
+            visitedB = visitedB || patch.selectedStep.load() == 3;
+            resonated = resonated || patch.resonanceDisplay[0].load() > 0.00005f;
+            if (i == 160)
+                patch.readRequested = true;
+            if (offset + blockSize <= demonstration.getNumSamples())
+                for (int c = 0; c < 2; ++c)
+                    demonstration.copyFrom(c, offset, block, c, 0, blockSize);
+            offset += blockSize;
+        }
+        require(loudest > 0.01f && loudest < 0.8f, "Unexpected pad output level");
+        require(visitedB, "Clock did not reach B");
+        require(resonated, "Read captured no resonance");
+        require(patch.hasRound && patch.print(), "Complete four-step phrase did not print");
+        require(patch.hasSample && patch.get("sampleMode") == 3.0f, "Print did not become a layer");
+
+        const auto temporary = juce::File::createTempFile(".wav");
+        require(patch.exportSample(temporary), "WAV export failed");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(temporary.createInputStream().release(), true));
+        require(reader != nullptr && reader->numChannels == 2, "WAV did not decode as stereo");
+        require(std::abs(reader->lengthInSamples - rate * 8.0) < 3.0, "Round duration differs from 16 beats");
+        reader.reset();
+
+        juce::MemoryBlock state;
+        patch.getStateInformation(state);
+        BlissProcessor recalled;
+        recalled.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+        recalled.prepareToPlay(rate, blockSize);
+        require(recalled.hasSample && recalled.get("bpm") == 120.0f, "State recall lost parameters or sample");
+        require(recalled.importSample(temporary), "WAV import failed");
+        temporary.deleteFile();
+        recalled.set("mode", 0.0f);
+        recalled.set("sampleMode", 2.0f);
+        recalled.set("sampleLevel", 1.0f);
+        recalled.set("depth", 0.0f);
+        recalled.processBlock(block, midi);
+        require(energy(block) == 0.0f, "Imported stab played without note-on");
+        recalled.set("slice", 3.0f);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.9f), 0);
+        recalled.processBlock(block, midi);
+        require(energy(block) > 0.001f, "Stab did not play selected slice");
+
+        testSweepDeck();
+        testDualSweep();
+        testMatrixAndPrint();
+        testModulationMatrix();
+        testGenreMaps();
+        testSparkle();
+        const bool bankDemo = argc > 2 && juce::String(argv[1]) == "--rack-demo";
+        const bool sweepDemo = argc > 2 && juce::String(argv[1]) == "--sweep-demo";
+        renderBank(6, 18, bankDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        const bool dualDemo = argc > 2 && juce::String(argv[1]) == "--dual-demo";
+        renderBank(18, 26, sweepDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        const bool matrixDemo = argc > 2 && juce::String(argv[1]) == "--matrix-demo";
+        renderBank(26, 30, dualDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        const bool responseDemo = argc > 2 && juce::String(argv[1]) == "--response-demo";
+        renderBank(30, 48, matrixDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        renderBank(48, 56, responseDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        const bool genreDemo = argc > 2 && juce::String(argv[1]) == "--genre-demo";
+        renderBank(56, 62, genreDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        const bool sparkleDemo = argc > 2 && juce::String(argv[1]) == "--sparkle-demo";
+        renderBank(62, 64, sparkleDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
+        if (argc > 1 && !sparkleDemo && !bankDemo && !sweepDemo && !dualDemo && !matrixDemo && !responseDemo && !genreDemo)
+        {
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[1]));
+            require(!file.existsAsFile(), "Demo path already exists");
+            std::unique_ptr<juce::OutputStream> fileStream = file.createOutputStream();
+            auto writer = wav.createWriterFor(fileStream,
+                juce::AudioFormatWriterOptions().withSampleRate(rate).withNumChannels(2).withBitsPerSample(24));
+            demonstration.applyGainRamp(demonstration.getNumSamples() - 24000, 24000, 1.0f, 0.0f);
+            require(writer && writer->writeFromAudioSampleBuffer(demonstration, 0, demonstration.getNumSamples()), "Demo render failed");
+        }
+        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads and expression matrix passed. Peak block RMS " << loudest << '\n';
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

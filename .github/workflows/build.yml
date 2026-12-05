@@ -1,0 +1,43 @@
+name: Build dvd.bliss
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            name: windows-x64
+            config: -A x64
+          - os: macos-15
+            name: macos-universal
+            config: '"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_BUILD_TYPE=Release'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DBLISS_BUILD_SMOKE=ON ${{ matrix.config }}
+      - run: cmake --build build --config Release --parallel 3
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -LiteralPath 'build/dvd_bliss_artefacts/Release/VST3/dvd.bliss.vst3' -DestinationPath dvd.bliss-VST3.zip
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p package
+          cp -R build/dvd_bliss_artefacts/Release/VST3/dvd.bliss.vst3 package/
+          cp -R build/dvd_bliss_artefacts/Release/AU/dvd.bliss.component package/
+          ditto -c -k --sequesterRsrc package dvd.bliss-VST3-AU.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dvd.bliss-${{ matrix.name }}
+          path: dvd.bliss-*.zip
+          if-no-files-found: error
