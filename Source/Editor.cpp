@@ -1,11 +1,25 @@
 #include "Editor.h"
+#include "GearDraw.h"
 
 namespace
 {
 using namespace juce;
-const Colour shell {0xff11151b}, panel {0xff1a2129}, screen {0xff111a1d};
-const Colour ink {0xffe6e9df}, soft {0xffa4afa8}, grid {0xff2e3e3d};
-const Colour acid {0xffdcff8c}, mineral {0xff95dfd1}, amber {0xfff0a674};
+const Colour shell {0xffb9b9b9}, panel {0xff292929}, screen {0xff151515};
+const Colour ink {0xfff2eeea}, soft {0xffc7c4c0}, grid {0xff535353};
+const Colour acid = bliss::gear::red, amber = bliss::gear::red, mineral {0xffe0ddd7};
+const Colour silkscreen {0xff242424}, buttonFace {0xff3d3d3d};
+
+void inset(Graphics& g,Rectangle<int> r,Colour fill)
+{
+    g.setColour(fill); g.fillRect(r);
+    g.setColour(Colour(0xff171717));
+    g.drawHorizontalLine(r.getY(),float(r.getX()),float(r.getRight()));
+    g.drawVerticalLine(r.getX(),float(r.getY()),float(r.getBottom()));
+    g.setColour(Colour(0xffe2e2e2));
+    g.drawHorizontalLine(r.getBottom()-1,float(r.getX()),float(r.getRight()));
+    g.drawVerticalLine(r.getRight()-1,float(r.getY()),float(r.getBottom()));
+}
+
 
 Font mono(float size) { return Font(FontOptions(Font::getDefaultMonospacedFontName(), size, Font::plain)); }
 void label(Graphics& g, Colour colour, float size, const String& text, Rectangle<int> area)
@@ -28,14 +42,14 @@ String intervalName(int value)
 BlissEditor::BlissEditor(BlissProcessor& p)
     : AudioProcessorEditor(p), processor(p), keys(p.keyboard, juce::MidiKeyboardComponent::horizontalKeyboard), matrixEditor(p)
 {
-    skin.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff242e36));
+    skin.setColour(juce::ComboBox::backgroundColourId, buttonFace);
     skin.setColour(juce::ComboBox::outlineColourId, grid);
     skin.setColour(juce::ComboBox::textColourId, ink);
     skin.setColour(juce::ComboBox::arrowColourId, mineral);
     skin.setColour(juce::PopupMenu::backgroundColourId, panel);
     skin.setColour(juce::PopupMenu::textColourId, ink);
     skin.setColour(juce::PopupMenu::highlightedBackgroundColourId, grid);
-    skin.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2c3a3b));
+    skin.setColour(juce::TextButton::buttonColourId, buttonFace);
     skin.setColour(juce::TextButton::textColourOffId, ink);
     skin.setColour(juce::ToggleButton::textColourId, soft);
     skin.setColour(juce::ToggleButton::tickColourId, acid);
@@ -259,8 +273,8 @@ BlissEditor::BlissEditor(BlissProcessor& p)
     addChildComponent(matrixEditor);
     for (auto* button : {&read, &print, &load, &save, &audition, &learn, &rackEdit, &sweepTab, &laneA, &laneB})
         addAndMakeVisible(*button);
-    read.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334832));
-    print.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff41382f));
+    read.setColour(juce::TextButton::buttonColourId, buttonFace);
+    print.setColour(juce::TextButton::buttonColourId, buttonFace);
     audition.setClickingTogglesState(true);
     audition.onClick = [this]
     {
@@ -304,7 +318,7 @@ BlissEditor::BlissEditor(BlissProcessor& p)
     addAndMakeVisible(keys);
     keys.setAvailableRange(36, 84);
     keys.setLowestVisibleKey(36);
-    keys.setKeyWidth(23.0f);
+    keys.setKeyWidth(36.5f);
     keys.setOctaveForMiddleC(4);
     keys.setColour(juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colour(0xffc7ccc1));
     keys.setColour(juce::MidiKeyboardComponent::blackNoteColourId, juce::Colour(0xff222a2e));
@@ -344,6 +358,7 @@ void BlissEditor::toggle(juce::ToggleButton& button, const char* id)
 void BlissEditor::slider(const char* id, const juce::String& name, bool horizontal)
 {
     auto dial = std::make_unique<Dial>();
+    dial->control.setComponentID(id);
     dial->control.setSliderStyle(horizontal ? juce::Slider::LinearHorizontal : juce::Slider::RotaryHorizontalVerticalDrag);
     dial->control.setTextBoxStyle(horizontal ? juce::Slider::TextBoxRight : juce::Slider::TextBoxBelow, false, 53, 14);
     dial->control.setNumDecimalPlacesToDisplay(name == "BPM" || name == "START" || name == "END" ? 0 : 2);
@@ -363,6 +378,7 @@ void BlissEditor::slider(const char* id, const juce::String& name, bool horizont
     {
         dial->control.textFromValueFunction = [](double value) { return juce::String(juce::roundToInt(value)) + " Hz"; };
         dial->control.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 62, 16);
+        dial->control.setTextValueSuffix({});
     }
     dials.push_back(std::move(dial));
 }
@@ -410,28 +426,40 @@ void BlissEditor::chooseFile(bool exporting)
         });
 }
 
-void BlissEditor::Skin::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h,
-                                        float proportion, float start, float end, juce::Slider&)
+void BlissEditor::Skin::drawRotarySlider(juce::Graphics& g,int x,int y,int w,int h,
+                                        float proportion,float start,float end,juce::Slider& slider)
 {
-    auto r = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
-                                  static_cast<float>(w), static_cast<float>(h)).reduced(3.0f);
-    const auto centre = r.getCentre();
-    const float radius = std::min(r.getWidth(), r.getHeight()) * 0.46f;
-    const auto dial = juce::Rectangle<float>(radius * 1.65f, radius * 1.65f).withCentre(centre);
-    const float angle = bliss::mix(start, end, proportion);
-    g.setColour(juce::Colour(0xff0f151c));
-    g.fillEllipse(dial);
-    g.setColour(juce::Colour(0xff37444a));
-    g.drawEllipse(dial, 1.0f);
-    juce::Path track, live;
-    track.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, start, end, true);
-    live.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, start, angle, true);
-    g.strokePath(track, juce::PathStrokeType(2.0f));
-    g.setColour(mineral);
-    g.strokePath(live, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    const auto polar = [=](float length) { return centre + juce::Point<float>(std::sin(angle) * length, -std::cos(angle) * length); };
-    g.setColour(acid);
-    g.drawLine({polar(radius * 0.36f), polar(radius * 0.67f)}, 1.6f);
+    const juce::Point<float> centre {x+w*.5f,y+h*.5f};
+    const float radius=std::max(3.f,std::min(w,h)*.43f);
+    const auto face=juce::Rectangle<float>(radius*1.72f,radius*1.56f).withCentre(centre);
+    const auto point=[&](float angle,float length)
+    {
+        return centre+juce::Point<float>{std::sin(angle)*length,-std::cos(angle)*length};
+    };
+    g.setColour(Colour(0xff111111)); g.fillEllipse(face.translated(0,3));
+    g.setColour(Colour(0xff555555)); g.fillEllipse(face);
+    g.setColour(Colour(0xff999999)); g.drawEllipse(face,1.f);
+    g.setColour(Colour(0xff252525)); g.fillEllipse(face.reduced(radius*.22f));
+    g.setColour(grid);
+    for (int i=0;i<=10;++i)
+    {
+        const auto angle=bliss::mix(start,end,float(i)/10.f);
+        g.drawLine({point(angle,radius*.98f),point(angle,radius*1.09f)},1.f);
+    }
+    const auto angle=bliss::mix(start,end,proportion);
+    g.setColour((slider.isMouseOverOrDragging() || slider.hasKeyboardFocus(true) ? acid : mineral)
+        .withMultipliedAlpha(slider.isEnabled()?1.f:.45f));
+    g.drawLine({point(angle,radius*.76f),point(angle,radius*1.05f)},2.f);
+    bliss::gear::glyph(g,juce::Rectangle<float>(radius*.93f,radius*.64f).withCentre(centre),slider.getComponentID(),proportion);
+}
+
+void BlissEditor::Skin::drawLinearSlider(juce::Graphics& g,int x,int y,int w,int h,float position,
+                                        float low,float high,juce::Slider::SliderStyle style,juce::Slider& slider)
+{
+    LookAndFeel_V4::drawLinearSlider(g,x,y,w,h,position,low,high,style,slider);
+    if (w<20 || h<13) return;
+    g.setColour(slider.isMouseOverOrDragging()?acid:mineral);
+    bliss::gear::glyph(g,{float(x+1),float(y+1),std::min(w*.30f,20.f),5.f},slider.getComponentID(),std::clamp((position-x)/w,0.f,1.f));
 }
 
 juce::Rectangle<float> BlissEditor::canvas() const { return {264.0f, 115.0f, 562.0f, 291.0f}; }
@@ -522,7 +550,7 @@ void BlissEditor::paintNotes(juce::Graphics& g)
 
 void BlissEditor::paintSynth(juce::Graphics& g)
 {
-    const juce::Rectangle<int> voice {281, 128, 526, 122};
+    const juce::Rectangle<int> voice {281, 128, 526, 113};
     g.setColour(panel);
     g.fillRect(voice);
     label(g, ink, 12, "VOICE SIGNAL", {293, 133, 178, 21});
@@ -530,6 +558,8 @@ void BlissEditor::paintSynth(juce::Graphics& g)
     label(g, soft, 12, text, {516, 133, 280, 21});
     const int pair = wavePair.isVisible() ? static_cast<int>(processor.get("pair")) : 0;
     const auto pulseWidth = std::clamp(processor.get("pulse"), .12f, .88f);
+    const auto balance = wavePair.isVisible() ? processor.get("balance") : .5f;
+    const auto tune = wavePair.isVisible() ? processor.get("tune") + processor.get("detune")*.01f : 0.f;
     const auto waveName = [&](int oscillator)
     {
         if (pair == 6) return juce::String("DRAWBAR");
@@ -543,68 +573,99 @@ void BlissEditor::paintSynth(juce::Graphics& g)
         const int x = 293 + oscillator * 256;
         const auto wave = waveName(oscillator);
         g.setColour(screen);
-        g.fillRect(x, 164, 244, 56);
+        g.fillRect(x, 157, 244, 54);
         g.setColour(grid);
-        g.drawHorizontalLine(192, static_cast<float>(x), static_cast<float>(x+244));
+        g.drawHorizontalLine(185, static_cast<float>(x), static_cast<float>(x+244));
         juce::Path trace;
         for (int i = 0; i < 228; ++i)
         {
-            const float p = static_cast<float>(i % 76) / 76.0f;
+            const float cycles = float(i)/76.f * (oscillator == 1 ? std::exp2(tune/12.f) : 1.f);
+            const float p = cycles - std::floor(cycles);
+            const float amplitude = 6.f + 18.f*(oscillator == 0 ? 1.f-balance : balance);
             float y = p * 2.0f - 1.0f;
             if (wave == "TRIANGLE") y = 1.0f - 4.0f * std::abs(p - .5f);
             if (wave == "SQUARE" || wave == "PULSE")
                 y = p < (wave == "SQUARE" ? .5f : pulseWidth) ? 1.0f : -1.0f;
             if (wave == "DRAWBAR" || wave == "HARMONIC SCAN")
                 y = .68f * std::sin(bliss::circle * p) + .27f * std::sin(3.0f * bliss::circle * p);
-            if (i == 0) trace.startNewSubPath(static_cast<float>(x + 8), 192.0f - 18.0f * y);
-            else trace.lineTo(static_cast<float>(x + 8 + i), 192.0f - 18.0f * y);
+            if (i == 0) trace.startNewSubPath(static_cast<float>(x + 8), 185.f - amplitude * y);
+            else trace.lineTo(static_cast<float>(x + 8 + i), 185.f - amplitude * y);
         }
         g.setColour(oscillator == 0 ? ink : mineral);
         g.strokePath(trace, juce::PathStrokeType(1.25f));
-        label(g, soft, 10.0f, juce::String(oscillator == 0 ? "DCO A / " : "DCO B / ") + wave, {x, 223, 242, 18});
+        label(g, soft, 10.0f, juce::String(oscillator == 0 ? "DCO A / " : "DCO B / ") + wave, {x, 214, 242, 18});
     }
-    label(g, ink, 12, "AMP ENVELOPE", {292, 263, 225, 21});
+    label(g, ink, 12, "AMP ENVELOPE", {292, 242, 225, 21});
     const float sustain = processor.get("ampSustain");
-    const auto len = [&](const char* id) { return 12.0f + 32.0f * std::sqrt(processor.get(id)); };
-    const float rise = 571.0f + len("attack");
+    const auto len = [&](const char* id) { return 18.f + 34.f * std::sqrt(processor.get(id)); };
+    const float rise = 303.f + len("attack");
     const float fall = rise + len("ampDecay");
-    const float level = 282.0f - 21.0f * sustain;
-    juce::Path envelope;
-    envelope.startNewSubPath(571, 282);
-    envelope.lineTo(rise, 261); envelope.lineTo(fall, level);
-    envelope.lineTo(fall + 30.0f, level);
-    envelope.lineTo(std::min(798.0f, fall + 30.0f + len("release")), 282);
-    g.setColour(mineral);
-    g.strokePath(envelope, juce::PathStrokeType(1.25f));
+    const float level = 313.f - 42.f*sustain;
+    const std::array<juce::Point<float>,5> points {{
+        {303,313}, {rise,271}, {fall,level}, {fall+122.f,level},
+        {std::min(795.f,fall+122.f+len("release")),313}
+    }};
+    constexpr std::array<int,4> controls {4,46,47,5};
+    g.setColour(grid);
+    g.drawHorizontalLine(313,297.f,796.f);
+    for (std::size_t i=1;i<points.size();++i)
+    {
+        const auto& slider = dials[controls[i-1]]->control;
+        g.setColour(slider.isMouseOverOrDragging() || slider.hasKeyboardFocus(true) ? acid : mineral);
+        bliss::gear::line(g,points[i-1],points[i]);
+        g.fillRect(juce::roundToInt(points[i].x)-1,juce::roundToInt(points[i].y)-1,3,3);
+    }
     label(g, soft, 10, processor.get("mode") > .5f ? "CHORD VOICING ACTIVE" : "DIRECT MIDI  /  CHORD VOICING OPTIONAL",
           {291, 384, 490, 17});
 }
 
+void BlissEditor::paintFilter(juce::Graphics& g)
+{
+    const juce::Rectangle<int> plot {859,165,205,48};
+    inset(g,plot,screen);
+    const auto r = plot.reduced(7,6).toFloat();
+    g.setColour(grid);
+    for (int i=1;i<5;++i) g.drawVerticalLine(plot.getX()+i*41,r.getY(),r.getBottom());
+    const float cut = std::clamp(std::log(processor.get("cutoff")/45.f)/std::log(14000.f/45.f),.01f,.99f);
+    const float res = processor.get("res");
+    const int mode = static_cast<int>(processor.get("core"));
+    g.setColour(mineral);
+    bliss::gear::graph(g,r,[&](float x){ return bliss::gear::filter(x,cut,res,mode); });
+    g.setColour(dials[9]->control.isMouseOverOrDragging() ? acid : soft);
+    g.fillRect(juce::roundToInt(r.getX()+cut*r.getWidth()),plot.getBottom()-5,1,4);
+}
+
 void BlissEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(shell);
-    g.setColour(juce::Colour(0xff202932));
-    g.fillRect(0, 0, getWidth(), 74);
-    g.setColour(juce::Colour(0xff3d4d53));
-    g.drawHorizontalLine(73, 0, static_cast<float>(getWidth()));
-    g.setColour(acid);
+    static const auto brush=bliss::gear::bayerTile();
+    g.fillAll(Colour(0xff0000aa));
+    g.setTiledImageFill(brush,0,0,1.0f);
+    g.fillRect(getLocalBounds().reduced(9,8));
+    g.setColour(Colour(0xff777777));
+    g.fillRect(9,getHeight()-15,getWidth()-18,7);
+    for (const int x : {15,getWidth()-15})
+        for (const int y : {15,getHeight()-19})
+        {
+            g.setColour(Colour(0xffdedede)); g.fillRect(x-2,y-2,5,5);
+            g.setColour(silkscreen);
+            bliss::gear::line(g,{float(x-2),float(y+2)},{float(x+2),float(y-2)});
+        }
+    inset(g,{184,9,482,60},screen);
+    g.setColour(silkscreen);
     g.setFont(juce::Font(juce::FontOptions(31.0f, juce::Font::bold)));
     g.drawText("dvd.bliss", juce::Rectangle<int>(26, 13, 184, 45), juce::Justification::centredLeft);
+    label(g, silkscreen, 9.5f, "M.DVD / BLISSFINDER", {28,54,151,14});
     paintNotes(g);
-    label(g, soft, 11, "PRESET", {824, 12, 118, 15});
+    label(g, silkscreen, 11, "PRESET", {824, 12, 118, 15});
 
     for (const auto bounds : {juce::Rectangle<float>(22, 94, 224, 341), juce::Rectangle<float>(844, 94, 238, 341),
                               juce::Rectangle<float>(22, 453, 1060, 130)})
-    {
-        g.setColour(panel);
-        g.fillRoundedRectangle(bounds, 6);
-        g.setColour(grid);
-        g.drawRoundedRectangle(bounds, 6, 1);
-    }
+        if (bounds.getY()<450 || extrasOpen) inset(g,bounds.toNearestInt(),panel);
+    if (!voicingPage && !sweepPage && !matrixPage) paintFilter(g);
     label(g, ink, 15, rackPage ? "VOICE MOD" : "OSCILLATORS", {38, 101, 112, 26});
-    label(g, ink, 15, matrixPage ? "MOD MATRIX" : sweepPage ? "SWEEP DECK" : voicingPage ? "CHORD VOICING" : "SYNTH", {268, 82, 144, 30});
+    label(g, silkscreen, 15, matrixPage ? "MOD MATRIX" : sweepPage ? "SWEEP DECK" : voicingPage ? "CHORD VOICING" : "SYNTH", {268, 82, 144, 30});
     label(g, ink, 15, "FILTER", {859, 101, 204, 27});
-    if (!voicingPage && !sweepPage && !matrixPage) label(g, soft, 10, "PLAY MODE", {859, 323, 190, 16});
+    if (!voicingPage && !sweepPage && !matrixPage) label(g, soft, 10, "PLAY MODE", {859, 332, 190, 16});
     if (extrasOpen)
     {
         label(g, ink, 15, "READ", {38, 461, 104, 24});
@@ -613,12 +674,15 @@ void BlissEditor::paint(juce::Graphics& g)
     }
 
     const auto bounds = canvas();
-    g.setColour(screen);
-    g.fillRoundedRectangle(bounds, 5);
-    g.setColour(grid);
-    g.drawRoundedRectangle(bounds, 5, 1);
+    inset(g,bounds.toNearestInt(),screen);
+    g.setColour(Colour(0xff2b2b2b));
+    bliss::gear::line(g,{266.f,118.f},{277.f,129.f});
+    bliss::gear::line(g,{271.f,118.f},{280.f,127.f});
     if (sweepPage)
+    {
+        inset(g,{264,407,562,29},panel);
         paintSweep(g);
+    }
     else if (!matrixPage && !voicingPage)
         paintSynth(g);
     else if (voicingPage)
@@ -683,9 +747,7 @@ void BlissEditor::paint(juce::Graphics& g)
 
     if (!extrasOpen)
     {
-        g.setColour(shell);
-        g.fillRect(0, 448, getWidth(), getHeight() - 448);
-        label(g, soft, 11, status, {188, 452, 585, 25});
+        label(g, silkscreen, 11, status, {188, 452, 585, 25});
         return;
     }
     g.setColour(grid);
@@ -742,8 +804,8 @@ void BlissEditor::paint(juce::Graphics& g)
     const int arpNote = processor.arpeggiatedNote.load(std::memory_order_relaxed);
     if (arpNote >= 0)
         label(g, acid, 10.0f, juce::MidiMessage::getMidiNoteName(arpNote, true, true, 4), {165, 683, 72, 18});
-    label(g, soft, 11, status, {188, 590, 710, 24});
-    label(g, processor.hasRound ? acid : soft, 10,
+    label(g, silkscreen, 11, status, {188, 590, 710, 24});
+    label(g, processor.hasRound ? Colour(0xffaa0000) : silkscreen, 10,
           processor.hasRound ? "ROUND READY" : "AWAITING ROUND", {802, 590, 119, 24});
 }
 
@@ -780,7 +842,7 @@ void BlissEditor::resized()
     bass.setBounds(34, 385, 58, 24);
     stabs.setBounds(94, 385, 72, 24);
     rackEdit.setBounds(171, 385, 58, 24);
-    shape.setBounds(859, 285, 205, 26);
+    shape.setBounds(859, 382, 205, 26);
     sweepSource.setBounds(859, 385, 205, 26);
     fx.setBounds(464, 494, 136, 27);
     sampleMode.setBounds(741, 532, 106, 25);
@@ -815,10 +877,10 @@ void BlissEditor::resized()
     place(10, 929, 287, 62, 79);
     place(12, 999, 287, 62, 79);
     place(13, 862, 285, 90, 75);
-    place(4, 292, 291, 113, 90);
-    place(46, 426, 291, 107, 90);
-    place(47, 558, 291, 107, 90);
-    place(5, 689, 291, 107, 90);
+    place(4, 299, 320, 91, 62);
+    place(46, 425, 320, 91, 62);
+    place(47, 557, 320, 91, 62);
+    place(5, 690, 320, 91, 62);
     for (std::size_t i = 0; i < 3; ++i)
         place(i + 14, 173 + static_cast<int>(i) * 79, 494, 70, 77);
     place(17, 622, 493, 70, 78);
@@ -867,8 +929,8 @@ void BlissEditor::updateView()
     const bool visible = sweepPage;
     const bool synth = !voicingPage && !sweepPage && !matrixPage;
     const bool chordsEnabled = processor.get("mode") > .5f;
-    const auto on = juce::Colour(0xff982822);
-    const auto off = juce::Colour(0xff303b40);
+    const auto on = juce::Colour(0xffaa0000);
+    const auto off = buttonFace;
     for (const auto& tab : {std::pair{&synthTab,synth}, std::pair{&voicingTab,voicingPage},
                            std::pair{&sweepTab,sweepPage}, std::pair{&matrixTab,matrixPage}})
         tab.first->setColour(juce::TextButton::buttonColourId, tab.second ? on : off);
@@ -895,8 +957,8 @@ void BlissEditor::updateView()
     flatCurve.setVisible(visible);
     laneA.setVisible(visible);
     laneB.setVisible(visible);
-    laneA.setColour(juce::TextButton::buttonColourId, editDrift ? grid : mineral.darker(.55f));
-    laneB.setColour(juce::TextButton::buttonColourId, editDrift ? juce::Colour(0xff795cb3) : grid);
+    laneA.setColour(juce::TextButton::buttonColourId, editDrift ? buttonFace : on);
+    laneB.setColour(juce::TextButton::buttonColourId, editDrift ? on : grid);
     division.setEnabled(beat);
     driftDivisionBox.setEnabled(beat);
     for (int i = 29; i < 41; ++i)
@@ -913,7 +975,7 @@ void BlissEditor::updateView()
     dials[36]->control.setEnabled(clock == bliss::SweepClock::noteMs);
     chordMode.setVisible(voicingPage);
     length.setVisible(voicingPage);
-    shape.setVisible(!sweepPage && processor.get("core") < .5f);
+    shape.setVisible(!sweepPage && !voicingPage && processor.get("core") < .5f);
     sweepSource.setVisible(sweepPage);
     filterCore.setVisible(true);
     for (auto* component : {static_cast<juce::Component*>(&learn), static_cast<juce::Component*>(&dials[19]->control),
@@ -924,7 +986,11 @@ void BlissEditor::updateView()
     dials[13]->control.setVisible(false);
     dials[13]->label.setVisible(false);
     extrasButton.setButtonText(extrasOpen ? "CLOSE EXTRAS" : "OPEN EXTRAS");
-    playModeBox.setBounds(synth ? juce::Rectangle<int>(859, 343, 205, 26) : juce::Rectangle<int>(38, 710, 134, 26));
+    playModeBox.setBounds(synth ? juce::Rectangle<int>(859, 351, 205, 26) : juce::Rectangle<int>(38, 710, 134, 26));
+    dials[9]->label.setBounds(synth ? juce::Rectangle<int>(857,220,121,15) : juce::Rectangle<int>(865,171,90,15));
+    dials[9]->control.setBounds(synth ? juce::Rectangle<int>(857,235,121,91) : juce::Rectangle<int>(865,186,90,84));
+    dials[11]->label.setBounds(synth ? juce::Rectangle<int>(985,232,74,15) : juce::Rectangle<int>(965,171,90,15));
+    dials[11]->control.setBounds(synth ? juce::Rectangle<int>(985,247,74,66) : juce::Rectangle<int>(965,186,90,84));
     for (auto* component : {static_cast<juce::Component*>(&read), static_cast<juce::Component*>(&print),
                             static_cast<juce::Component*>(&load), static_cast<juce::Component*>(&save),
                             static_cast<juce::Component*>(&autoRead), static_cast<juce::Component*>(&wet),
@@ -947,7 +1013,7 @@ void BlissEditor::updateView()
 void BlissEditor::paintSweep(juce::Graphics& g)
 {
     const auto graph = sweepGraph();
-    g.setColour(juce::Colour(0xff0c1519));
+    g.setColour(screen);
     g.fillRoundedRectangle(graph, 4.0f);
     for (int i = 0; i <= 16; ++i)
     {
@@ -961,7 +1027,7 @@ void BlissEditor::paintSweep(juce::Graphics& g)
         g.setColour(grid.withAlpha(.7f));
         g.drawHorizontalLine(juce::roundToInt(y), graph.getX(), graph.getRight());
     }
-    const auto violet = juce::Colour(0xffcaadff);
+    const auto violet = juce::Colour(0xffa9a9a9);
     for (const bool isDrift : {!editDrift, editDrift})
     {
         const bool front = isDrift == editDrift;
@@ -1011,7 +1077,7 @@ void BlissEditor::paintSweep(juce::Graphics& g)
             g.fillEllipse(x - 3.6f, y - 3.6f, 7.2f, 7.2f);
         }
     }
-    label(g, soft, 9.5f, "SHIFT: SNAP LEVEL", {285, 390, 133, 16});
+    label(g, soft, 9.5f, "SHIFT: SNAP LEVEL", {660, 150, 143, 13});
     const auto left = juce::roundToInt(graph.getX()) + 6;
     if (editDrift)
     {
@@ -1164,39 +1230,25 @@ void BlissEditor::updateTonePage()
         show(4, 6, synth);
         show(20, 29, false);
     }
+    const auto placeVoice = [this](int i,int x,int y,int w,int h)
+    {
+        dials[i]->label.setBounds(x,y,w,15);
+        dials[i]->control.setBounds(x,y+15,w,h-15);
+    };
+    for (int i=0;i<4;++i) placeVoice(i,38+(i%3)*66,131+(i/3)*72,59,66);
+    for (int i=20;i<23;++i) placeVoice(i,38+(i-20)*66,131,59,66);
     if (!rackPage && rackActive)
     {
-        for (int i = 20; i < 23; ++i)
-        {
-            const int x = 38 + (i - 20) * 66;
-            dials[i]->label.setBounds(x, 203, 59, 15);
-            dials[i]->control.setBounds(x, 218, 59, 51);
-        }
-        show(20, 23, true);
+        placeVoice(1,38,127,91,82);
+        placeVoice(20,133,127,91,82);
+        placeVoice(0,38,211,59,65);
+        placeVoice(2,104,211,59,65);
+        placeVoice(3,170,211,59,65);
+        placeVoice(21,56,278,70,65);
+        placeVoice(22,145,278,70,65);
+        show(20,23,true);
     }
-    else
-    {
-        for (int i = 20; i < 23; ++i)
-        {
-            const int x = 38 + (i - 20) * 66;
-            dials[i]->label.setBounds(x, 131, 59, 15);
-            dials[i]->control.setBounds(x, 146, 59, 51);
-        }
-    }
-    if (!rackPage)
-    {
-        show(6, 8, !rackActive);
-        if (rackActive)
-        {
-            dials[3]->label.setBounds(38, 275, 59, 15);
-            dials[3]->control.setBounds(38, 290, 59, 51);
-        }
-        else
-        {
-            dials[3]->label.setBounds(38, 203, 59, 15);
-            dials[3]->control.setBounds(38, 218, 59, 51);
-        }
-    }
+    if (!rackPage) show(6,8,!rackActive);
     const int bpmX = voicingPage ? 960 : 104;
     const int bpmY = voicingPage ? 282 : 275;
     dials[7]->label.setBounds(bpmX, bpmY, 62, 15);
@@ -1238,7 +1290,7 @@ void BlissEditor::timerCallback()
     const bool chordsEnabled = processor.get("mode") > .5f;
     if (chordSwitch.getButtonText() != (chordsEnabled ? "CHORD ON" : "CHORD OFF"))
         updateView();
-    shape.setVisible(!sweepPage && processor.get("core") < .5f);
+    shape.setVisible(!sweepPage && !voicingPage && processor.get("core") < .5f);
     if ((processor.get("rack") > 0.5f) != wavePair.isVisible())
         updateTonePage();
     if (learning >= 0)

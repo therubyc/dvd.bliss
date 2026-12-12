@@ -531,7 +531,7 @@ int main(int argc, char** argv)
                 require(stream && png.writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds()), *stream),
                         "Unable to write the editor snapshot");
             };
-            writeImage("dvd.bliss-v0.9.0-Synth.png");
+            writeImage("dvd.bliss-v0.10.0-Synth.png");
             click("OPEN EXTRAS");
             require(editor->getHeight() > 700, "Extras did not unfold below the synth");
             click("CLOSE EXTRAS");
@@ -540,7 +540,7 @@ int main(int argc, char** argv)
             require(preview.get("mode") == 0.0f, "Opening the voicing view enabled chord generation");
             click("CHORD OFF");
             require(preview.get("mode") == 1.0f, "Chord switch did not enable voicing");
-            writeImage("dvd.bliss-v0.9.0-Voicing.png");
+            writeImage("dvd.bliss-v0.10.0-Voicing.png");
             click("SWEEP");
             click("MATRIX");
             click("SYNTH");

@@ -15,6 +15,7 @@ public:
 private:
     class Skin final : public juce::LookAndFeel_V4
     {
+        void drawLinearSlider(juce::Graphics&,int,int,int,int,float,float,float,juce::Slider::SliderStyle,juce::Slider&) override;
         void drawRotarySlider(juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
     };
     void timerCallback() override;
@@ -26,6 +27,7 @@ private:
     void rememberCurve();
     void paintNotes(juce::Graphics&);
     void paintSynth(juce::Graphics&);
+    void paintFilter(juce::Graphics&);
     void updateView();
     std::array<bliss::SweepCurve, 2> previousCurves {};
     std::array<bool, 2> curveRecall {};

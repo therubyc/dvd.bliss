@@ -2,6 +2,8 @@ name: Build dvd.bliss
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ui/dvd-gear]
 
 permissions:
   contents: read
@@ -24,6 +26,20 @@ jobs:
       - run: cmake -S . -B build -DBLISS_BUILD_SMOKE=ON ${{ matrix.config }}
       - run: cmake --build build --config Release --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Capture the native editor
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force gear-preview | Out-Null
+          & ./build/Release/bliss_smoke.exe --ui-preview (Resolve-Path gear-preview).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload editor previews
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dvd.bliss-gear-preview
+          path: gear-preview/*.png
+          if-no-files-found: error
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh

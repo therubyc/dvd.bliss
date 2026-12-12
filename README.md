@@ -2,6 +2,8 @@
 
 ## Start playing
 
+The dvd.gear panel follows the signal from the DCO controls through the shared Voice Signal and ADSR display to the filter. Control-face diagrams respond to settings. The filter diagram is a static shape preview, while Sweep shows the drawn automation lanes.
+
 A fresh instance opens on **Synth** with **Init Synth**. MIDI is played directly, the filter starts in Low-pass 24 dB, and the oscillator pair, amp ADSR, cutoff and resonance are available immediately. **Chord Off/On** independently enables A–D chord expansion. **Voicing** uses the same display to edit a pattern, see pitch motion and choose a map. Selecting a factory preset recalls its authored mode while keeping the current editor tab. **Sweep** and **Matrix** open the deeper modulation tools. **Open Extras** unfolds Read, Depth, Print, play modes, hit pads and Sparkle. The filter remains reachable from every view.
 
 

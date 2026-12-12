@@ -2,8 +2,8 @@
 
 namespace
 {
-const juce::Colour ink {0xffdce7df}, muted {0xff90a19b}, enamel {0xffaeecc1};
-const juce::Colour panel {0xff121920}, grid {0xff344747}, gold {0xffeed189};
+const juce::Colour ink {0xffefece6}, muted {0xffb7b7b7}, enamel {0xffe4e0db};
+const juce::Colour panel {0xff1b1b1b}, grid {0xff535353}, gold {0xffff655b};
 
 template <std::size_t N>
 juce::StringArray options(const std::array<const char*, N>& input)
@@ -53,6 +53,7 @@ void BlissMatrixEditor::attach(juce::ComboBox& box, const juce::String& id, cons
 
 void BlissMatrixEditor::attach(juce::Slider& slider, const juce::String& id, bool time)
 {
+    slider.setComponentID(id);
     slider.setSliderStyle(juce::Slider::LinearHorizontal);
     slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 44, 18);
     slider.setNumDecimalPlacesToDisplay(time ? 3 : 2);
@@ -120,7 +121,7 @@ void BlissMatrixEditor::paint(juce::Graphics& g)
     caption(g, "TRACKING", {370, 232, 80, 20}, gold);
 
     const auto graph = curve();
-    g.setColour(juce::Colour(0xff0a1216));
+    g.setColour(juce::Colour(0xff111111));
     g.fillRoundedRectangle(graph, 3.0f);
     g.setColour(grid);
     g.drawHorizontalLine(juce::roundToInt(graph.getCentreY()), graph.getX(), graph.getRight());
