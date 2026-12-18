@@ -1,5 +1,7 @@
 #pragma once
 #include "Engine.h"
+#include "Era.h"
+#include "Rom.h"
 #include "Sparkle.h"
 #include "ChordMaps.h"
 #include "MatrixPatches.h"
@@ -69,6 +71,18 @@ public:
     bool importSample(const juce::File&);
     bool exportSample(const juce::File&);
 
+    // Patch rom: 10 banks x 100. Bank 9 is the user bank.
+    static bliss::Rom& rom();
+    bool loadRomPatch(int bank, int number);
+    bool burn(int number, const juce::String& name);
+    int romBank() const;
+    int romNumber() const;
+    juce::String romLabel() const;
+    juce::String romName() const;
+    bliss::RomPatch capture(const juce::String& name) const;
+    static bool isGlobal(const juce::String& id);
+    void resetToDefaults();
+
 private:
     struct Sample
     {
@@ -124,6 +138,9 @@ private:
 
     bliss::Engine engine;
     bliss::Sparkle sparkle;
+    bliss::EraStage eraStage;
+    std::atomic<float>* ageParam = nullptr;
+    std::atomic<float>* eraParam = nullptr;
     PrintPads stabPads;
     bool padAudioAccess = false, arpOpened = false;
     unsigned reservedPadNotes = 0;

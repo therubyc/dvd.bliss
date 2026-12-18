@@ -1,6 +1,7 @@
 #include "Plugin.h"
 #include "Editor.h"
 #include "RackPatches.h"
+#include <BinaryData.h>
 #include "ResponsePatches.h"
 #include <cstring>
 
@@ -308,6 +309,12 @@ BlissProcessor::State::ParameterLayout BlissProcessor::layout()
                 lateRack[static_cast<std::size_t>(step)][static_cast<std::size_t>(voice)]));
     }
     parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("printWet", 1), "Print effects", true));
+    // AGE is global: it belongs to the instance, not to a patch. ERA is stored with every patch.
+    parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("age", 9), "Age",
+        juce::NormalisableRange<float>(0, 1, .001f), .3f));
+    parameters.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("era", 9), "Era",
+        juce::StringArray {"82", "91", "98"}, 0));
+    parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("eraLock", 9), "Lock era", false));
     return parameters;
 }
 
@@ -342,6 +349,8 @@ BlissProcessor::BlissProcessor()
         for (int j = 0; j < 5; ++j)
             intervals[idx][static_cast<std::size_t>(j)] = state.getRawParameterValue(chordId(i, j));
     }
+    ageParam = state.getRawParameterValue("age");
+    eraParam = state.getRawParameterValue("era");
     loadPreset(presetNames().size() - 1);
 }
 
@@ -622,6 +631,8 @@ BlissProcessor::Block BlissProcessor::settings() const
          value(release), value(readLevel), value(follow), value(decay), value(depth),
          static_cast<int>(value(filter)), static_cast<int>(value(motionType)), static_cast<int>(value(sweepSource))};
     c.ampDecay = value(ampDecay);
+    c.age = ageParam->load(std::memory_order_relaxed);
+    c.era = static_cast<int>(eraParam->load(std::memory_order_relaxed));
     c.ampSustain = value(ampSustain);
     c.rack = value(rack) > 0.5f;
     c.wavePair = static_cast<int>(value(pair));
@@ -722,6 +733,7 @@ void BlissProcessor::prepareToPlay(double sampleRate, int)
     engine.prepare(static_cast<float>(rate));
     stabPads.prepare(rate);
     sparkle.prepare(static_cast<float>(rate));
+    eraStage.prepare(rate);
     arpTick = std::numeric_limits<long long>::min();
     arpStep = 0;
     arpOpened = false;
@@ -1325,7 +1337,8 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         controls.combSemitones = b.driftPitch * driftOutput;
         controls.feedback = std::clamp(b.c.feedback + b.driftFeedback * driftOutput, 0.0f, 1.0f);
         controls.circuitMix = std::clamp(b.c.circuitMix + b.driftMix * driftOutput, 0.0f, 1.0f);
-        auto dry = engine.render(controls, sweepTarget, static_cast<float>(localBeat - std::floor(localBeat)));
+        auto dry = eraStage.process(engine.render(controls, sweepTarget, static_cast<float>(localBeat - std::floor(localBeat))),
+                                    controls.era);
         const auto fromTape = playback(b);
         if (sample.audio.getNumSamples() > 1 && (b.sampleMode == 1 || b.sampleMode == 2))
         {
@@ -1565,6 +1578,105 @@ void BlissProcessor::setStateInformation(const void* data, int bytes)
     state.replaceState(restored);
     submit(std::move(received));
     stabPads.restore(std::move(restoredPads));
+}
+
+bool BlissProcessor::isGlobal(const juce::String& id)
+{
+    return id == "age" || id == "eraLock" || id == "era" || id == "bpm" || id == "padsOnly";
+}
+
+bliss::Rom& BlissProcessor::rom()
+{
+    static bliss::Rom instance = []
+    {
+        bliss::Rom loaded;
+        int bytes = 0;
+        if (const auto* data = BinaryData::getNamedResource("rom_dat", bytes); data != nullptr && bytes > 0)
+            loaded.decode(bliss::Rom::compressedToText(data, static_cast<std::size_t>(bytes)), false);
+        for (auto& patch : loaded.banks[bliss::userBank].patches)
+            patch = {};
+        const auto user = bliss::Rom::userFile();
+        if (user.existsAsFile())
+            loaded.decode(user.loadFileAsString(), true);
+        return loaded;
+    }();
+    return instance;
+}
+
+void BlissProcessor::resetToDefaults()
+{
+    for (auto* parameter : getParameters())
+        if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameter))
+            if (!isGlobal(withId->getParameterID()) && withId->getValue() != withId->getDefaultValue())
+            {
+                withId->beginChangeGesture();
+                withId->setValueNotifyingHost(withId->getDefaultValue());
+                withId->endChangeGesture();
+            }
+}
+
+bliss::RomPatch BlissProcessor::capture(const juce::String& name) const
+{
+    bliss::RomPatch patch;
+    patch.name = name.isEmpty() ? juce::String("Untitled") : name.substring(0, 24);
+    patch.era = static_cast<int>(eraParam->load());
+    for (auto* parameter : getParameters())
+        if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameter))
+            if (!isGlobal(withId->getParameterID()) && std::abs(withId->getValue() - withId->getDefaultValue()) > 1.0e-5f)
+                patch.values.emplace_back(withId->getParameterID(), withId->getValue());
+    return patch;
+}
+
+bool BlissProcessor::loadRomPatch(int bank, int number)
+{
+    if (bank < 0 || bank >= bliss::romBanks || number < 0 || number >= bliss::romPatches)
+        return false;
+    const auto& patch = rom().at(bank, number);
+    if (patch.empty())
+        loadPreset(presetNames().size() - 1);
+    else
+    {
+        resetToDefaults();
+        for (const auto& [id, value] : patch.values)
+            if (auto* parameter = state.getParameter(id); parameter != nullptr && !isGlobal(id))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost(value);
+                parameter->endChangeGesture();
+            }
+        if (get("eraLock") < .5f)
+            set("era", static_cast<float>(patch.era));
+    }
+    state.state.setProperty("romBank", bank, nullptr);
+    state.state.setProperty("romNumber", number, nullptr);
+    return true;
+}
+
+bool BlissProcessor::burn(int number, const juce::String& name)
+{
+    if (number < 0 || number >= bliss::romPatches)
+        return false;
+    rom().banks[bliss::userBank].patches[static_cast<std::size_t>(number)] = capture(name);
+    state.state.setProperty("romBank", bliss::userBank, nullptr);
+    state.state.setProperty("romNumber", number, nullptr);
+    return rom().saveUser();
+}
+
+int BlissProcessor::romBank() const { return juce::jlimit(0, bliss::romBanks - 1, static_cast<int>(state.state.getProperty("romBank", 9))); }
+int BlissProcessor::romNumber() const { return juce::jlimit(0, bliss::romPatches - 1, static_cast<int>(state.state.getProperty("romNumber", 0))); }
+
+juce::String BlissProcessor::romName() const
+{
+    const auto& patch = rom().at(romBank(), romNumber());
+    return patch.empty() ? juce::String("Init") : patch.name;
+}
+
+juce::String BlissProcessor::romLabel() const
+{
+    if (!state.state.hasProperty("romBank"))
+        return "INIT";
+    return "BANK " + juce::String(romBank()) + " " + bliss::romBankNames[static_cast<std::size_t>(romBank())]
+        + juce::String(juce::CharPointer_UTF8(" \xc2\xb7 ")) + juce::String(romNumber()).paddedLeft('0', 3);
 }
 
 juce::AudioProcessorEditor* BlissProcessor::createEditor() { return new BlissEditor(*this); }

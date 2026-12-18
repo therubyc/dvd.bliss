@@ -97,6 +97,9 @@ BlissEditor::BlissEditor(BlissProcessor& p)
         if (preset.getSelectedId() > 0)
         {
             processor.loadPreset(preset.getSelectedItemIndex());
+            processor.state.state.removeProperty("romBank", nullptr);
+            processor.state.state.removeProperty("romNumber", nullptr);
+            refreshRom();
             curveRecall.fill(false);
             const auto description = BlissProcessor::presetDescription(preset.getSelectedItemIndex());
             status = description.isEmpty() ? preset.getText() + " loaded" : description;
@@ -105,6 +108,51 @@ BlissEditor::BlissEditor(BlissProcessor& p)
         }
     };
     addAndMakeVisible(preset);
+    for (int bank = 0; bank < bliss::romBanks; ++bank)
+        romBankBox.addItem(juce::String(bank) + " " + bliss::romBankNames[static_cast<std::size_t>(bank)], bank + 1);
+    romBankBox.setTextWhenNothingSelected("BANK");
+    romBankBox.onChange = [this]
+    {
+        if (romBankBox.getSelectedId() > 0 && romBankBox.getSelectedId() - 1 != processor.romBank())
+            stepRom(romBankBox.getSelectedId() - 1, 0);
+    };
+    romPrevious.onClick = [this] { stepRom(processor.romBank(), (processor.romNumber() + bliss::romPatches - 1) % bliss::romPatches); };
+    romNext.onClick = [this] { stepRom(processor.romBank(), (processor.romNumber() + 1) % bliss::romPatches); };
+    burnButton.onClick = [this]
+    {
+        // Burn into the user bank: the first empty slot, or the current slot when it is already a user patch.
+        int slot = processor.romBank() == bliss::userBank ? processor.romNumber() : -1;
+        for (int n = 0; slot < 0 && n < bliss::romPatches; ++n)
+            if (BlissProcessor::rom().at(bliss::userBank, n).empty())
+                slot = n;
+        if (slot < 0)
+            slot = 0;
+        const auto previous = BlissProcessor::rom().at(bliss::userBank, slot);
+        auto name = processor.romName();
+        if (processor.romBank() != bliss::userBank)
+            name = "User " + juce::String(slot).paddedLeft('0', 3);
+        status = processor.burn(slot, previous.empty() ? name : previous.name)
+            ? "Burned to user bank 9 / " + juce::String(slot).paddedLeft('0', 3)
+            : "Could not write the user bank";
+        refreshRom();
+        repaint();
+    };
+    romDisplay.setFont(mono(13.0f));
+    romDisplay.setColour(juce::Label::textColourId, acid);
+    romDisplay.setColour(juce::Label::backgroundColourId, juce::Colour(0xff0b1012));
+    romDisplay.setColour(juce::Label::outlineColourId, grid);
+    romDisplay.setJustificationType(juce::Justification::centredLeft);
+    for (auto* component : std::initializer_list<juce::Component*> {&romBankBox, &romPrevious, &romNext, &burnButton, &romDisplay})
+        addAndMakeVisible(component);
+    choice(eraBox, "era", {"82", "91", "98"});
+    eraBox.setTooltip("ERA: 82 analog board, 91 hybrid rom, 98 workstation");
+    toggle(eraLock, "eraLock");
+    ageSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    ageSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    ageSlider.setTooltip("AGE: how worn every voice card is (global, not stored in patches)");
+    addAndMakeVisible(ageSlider);
+    ageAttachment = std::make_unique<BlissProcessor::State::SliderAttachment>(processor.state, "age", ageSlider);
+    refreshRom();
     choice(chordMode, "mode", {"Off", "Clock", "Per Note"});
     choice(length, "slotLength", {"1 Beat", "2 Beats", "1 Bar"});
     choice(shape, "filter", {"Open", "Hollow", "Formant"});
@@ -328,6 +376,30 @@ BlissEditor::~BlissEditor()
     setLookAndFeel(nullptr);
 }
 
+void BlissEditor::stepRom(int bank, int number)
+{
+    processor.loadRomPatch(bank, number);
+    curveRecall.fill(false);
+    preset.setSelectedId(0, juce::dontSendNotification);
+    status = processor.romLabel() + "  " + processor.romName();
+    refreshRom();
+    updateTonePage();
+    updateView();
+}
+
+void BlissEditor::refreshRom()
+{
+    const bool used = processor.state.state.hasProperty("romBank");
+    const auto text = used ? juce::String(processor.romNumber()).paddedLeft('0', 3) + "  " + processor.romName().toUpperCase()
+                           : juce::String("INIT");
+    if (text != shownRom)
+    {
+        shownRom = text;
+        romDisplay.setText(text, juce::dontSendNotification);
+    }
+    romBankBox.setSelectedId(used ? processor.romBank() + 1 : 0, juce::dontSendNotification);
+}
+
 void BlissEditor::choice(juce::ComboBox& box, const char* id, const juce::StringArray& items)
 {
     box.addItemList(items, 1);
@@ -457,7 +529,7 @@ void BlissEditor::paintNotes(juce::Graphics& g)
         if ((notes[static_cast<std::size_t>(n / 64)] & (std::uint64_t {1} << (n % 64))) != 0)
             active.add(juce::MidiMessage::getMidiNoteName(n, false, true, 4));
     juce::String playing = active.isEmpty() ? "PLAY A NOTE" : "NOTES  " + active.joinIntoString("  ");
-    label(g, active.isEmpty() ? soft : acid, 13, playing, {194, 9, 468, 21});
+    label(g, active.isEmpty() ? soft : acid, 13, playing, {194, 9, 196, 21});
 
     if (processor.get("mode") < .5f || processor.get("playMode") == 1.0f)
         return;
@@ -592,6 +664,8 @@ void BlissEditor::paint(juce::Graphics& g)
     g.drawText("dvd.bliss", juce::Rectangle<int>(26, 13, 184, 45), juce::Justification::centredLeft);
     paintNotes(g);
     label(g, soft, 11, "PRESET", {824, 12, 118, 15});
+    label(g, soft, 11, "AGE", {398, 12, 30, 15});
+    label(g, soft, 11, "ERA", {556, 12, 30, 15});
 
     for (const auto bounds : {juce::Rectangle<float>(22, 94, 224, 341), juce::Rectangle<float>(844, 94, 238, 341),
                               juce::Rectangle<float>(22, 453, 1060, 130)})
@@ -750,6 +824,14 @@ void BlissEditor::paint(juce::Graphics& g)
 void BlissEditor::resized()
 {
     preset.setBounds(824, 29, 254, 31);
+    romBankBox.setBounds(194, 33, 104, 27);
+    romPrevious.setBounds(302, 33, 26, 27);
+    romDisplay.setBounds(331, 33, 214, 27);
+    romNext.setBounds(548, 33, 26, 27);
+    burnButton.setBounds(578, 33, 92, 27);
+    eraBox.setBounds(584, 7, 58, 22);
+    ageSlider.setBounds(426, 8, 120, 20);
+    eraLock.setBounds(648, 6, 74, 24);
     chordSwitch.setBounds(680, 29, 126, 31);
     matrixEditor.setBounds(270, 116, 550, 313);
     synthTab.setBounds(435, 86, 83, 23);
@@ -1210,6 +1292,7 @@ void BlissEditor::updateTonePage()
 
 void BlissEditor::timerCallback()
 {
+    refreshRom();
     if (matrixPage)
         matrixEditor.repaint();
     const bool arpeggiator = processor.get("playMode") >= static_cast<float>(bliss::PlayMode::up);
