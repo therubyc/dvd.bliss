@@ -281,6 +281,7 @@ void DeviceEditor::render()
         case Page::mod: modPage(); break;
         case Page::fx: fxPage(); break;
         case Page::chord: chordPage(); break;
+        case Page::combi: combiPage(); break;
         default: voicePage(); break;
     }
     popover();
@@ -294,6 +295,7 @@ void DeviceEditor::render()
         message = current == Page::voice ? "engine, mix, filter, amp. click a knob to see what moves it, drag a mod handle onto a knob"
                 : current == Page::mod ? "every route of the matrix. click a source or target to change it, drag a bar for depth"
                 : current == Page::fx ? "space, ensemble, delay and hall after the voices. 0 = off"
+                : current == Page::combi ? "combi: drag the zone boxes up or down. a zone can split the keyboard or switch by velocity"
                 : "chords are optional. off = the synth plays exactly what you press";
     canvas.text("> " + message.substring(0, 130), 8, 407.5f, 10.5f, C::white);
     canvas.end();
@@ -344,17 +346,18 @@ void DeviceEditor::header()
     g.text("LOCK", 309, 18, 9, lockHot ? C::red : C::silk, Face::monoMedium);
     g.led(334, 12, locked);
 
-    constexpr std::array<const char*, 4> pages {"VOICE", "MOD", "FX", "LAB"};
-    constexpr std::array<const char*, 4> pageHelp {"the synth: engine, mix, filter, amp, voices", "the modulation matrix: ten routes, lfos, env 3",
-        "space, ensemble, delay, hall, sparkle and the arp", "the classic editor: drawn sweeps, voicing, read, print and hit pads"};
-    constexpr std::array<Page, 4> targets {Page::voice, Page::mod, Page::fx, Page::lab};
-    for (int k = 0; k < 4; ++k)
+    constexpr std::array<const char*, 5> pages {"VOICE", "MOD", "FX", "COMBI", "LAB"};
+    constexpr std::array<const char*, 5> pageHelp {"the synth: engine, mix, filter, amp, voices", "the modulation matrix: ten routes, lfos, env 3",
+        "space, ensemble, delay, hall, sparkle and the arp", "combi: four patches at once with key and velocity zones",
+        "the classic editor: drawn sweeps, voicing, read, print and hit pads"};
+    constexpr std::array<Page, 5> targets {Page::voice, Page::mod, Page::fx, Page::combi, Page::lab};
+    for (int k = 0; k < static_cast<int>(pages.size()); ++k)
     {
-        const float x = 356.0f + static_cast<float>(k) * 31;
+        const float x = 350.0f + static_cast<float>(k) * 26;
         const auto target = targets[static_cast<std::size_t>(k)];
-        g.led(x + 12, 13, current == target);
-        clickButton(x, 20, 29, 15, juce::String("pg") + pages[static_cast<std::size_t>(k)], pages[static_cast<std::size_t>(k)], false,
-                    pageHelp[static_cast<std::size_t>(k)], [this, target] { showPage(target); }, 9.5f);
+        g.led(x + 10, 13, current == target);
+        clickButton(x, 20, 24, 15, juce::String("pg") + pages[static_cast<std::size_t>(k)], pages[static_cast<std::size_t>(k)], false,
+                    pageHelp[static_cast<std::size_t>(k)], [this, target] { showPage(target); }, 8.5f);
     }
 
     // chord mini overview
@@ -1001,6 +1004,131 @@ void DeviceEditor::chordPage()
     constexpr std::array<const char*, 3> lengths {"1 BEAT", "2 BEATS", "1 BAR"};
     clickButton(520, 348, 98, 16, "len", lengths[static_cast<std::size_t>(std::clamp(length, 0, 2))], false, "step length: click to change",
                 [this, length] { setPlain("slotLength", static_cast<float>((length + 1) % 3)); }, 10);
+}
+
+namespace
+{
+juce::String noteName(int note)
+{
+    constexpr std::array<const char*, 12> names {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    return juce::String(names[static_cast<std::size_t>(((note % 12) + 12) % 12)]) + juce::String(note / 12 - 1);
+}
+constexpr std::array<juce::uint32, 4> partColours {px::col::yel, px::col::cyan, px::col::mag, px::col::green};
+}
+
+bool DeviceEditor::valueBox(float x, float y, float w, const juce::String& param, const juce::String& label,
+                            const juce::String& text, const juce::String& help, bool lit)
+{
+    auto& g = canvas;
+    Region r {x, y - 9, w, 27, param, param, help, label};
+    r.vertical = true;
+    const bool hot = reg(r);
+    g.text(label, x + w / 2, y - 2, 8.5f, hot ? C::red : C::silk, Face::monoMedium, 0);
+    g.glass(x, y, w, 16);
+    g.text(text, x + w / 2, y + 11.5f, 10.5f, lit ? (hot ? C::redh : C::white) : C::grey, Face::monoBold, 0);
+    g.glare(x, y, w, 16);
+    return hot;
+}
+
+void DeviceEditor::combiPage()
+{
+    auto& g = canvas;
+    const bool on = processor.get("combiOn") > .5f;
+    g.panel(10, 76, 620, 74, "COMBI", C::cyan, on);
+    clickButton(90, 80, 56, 15, "combiOn", on ? "ON" : "OFF", on,
+                "combi: up to four patches play together, each in its own key and velocity zone",
+                [this, on] { setPlain("combiOn", on ? 0.0f : 1.0f); }, 10.5f, C::cyan);
+    g.text(on ? "part 1 is the patch you edit. parts 2-4 play rom patches" : "off: only the patch you edit plays",
+           156, 91, 9.5f, C::m4, Face::monoMedium);
+    // Key map: every part's zone over the whole keyboard.
+    const float kx = 20, ky = 100, kw = 600, kh = 42;
+    g.glass(kx, ky, kw, kh);
+    const float step = (kw - 16) / 128.0f;
+    for (int note = 0; note < 128; note += 12)
+    {
+        const float x = std::floor(kx + 8 + static_cast<float>(note) * step);
+        g.line(x, ky + 3, x, ky + kh - 10, C::m5, 1);
+        g.text(noteName(note), x + 1, ky + kh - 2.5f, 7.5f, C::m4, Face::mono);
+    }
+    for (int part = 1; part <= bliss::combiParts; ++part)
+    {
+        const bool partOn = part == 1 || processor.get(BlissProcessor::partId(part, "On")) > .5f;
+        const int lo = static_cast<int>(processor.get(BlissProcessor::partId(part, "KeyLo")));
+        const int hi = static_cast<int>(processor.get(BlissProcessor::partId(part, "KeyHi")));
+        const float y = ky + 4 + static_cast<float>(part - 1) * 6.5f;
+        const float x0 = std::floor(kx + 8 + static_cast<float>(std::min(lo, hi)) * step);
+        const float x1 = std::floor(kx + 8 + static_cast<float>(std::max(lo, hi) + 1) * step);
+        const auto colour = on && partOn ? partColours[static_cast<std::size_t>(part - 1)] : C::m4;
+        if (on && partOn)
+            g.rect(x0, y, x1 - x0, 4, colour);
+        else
+            for (float x = x0; x < x1; x += 2)
+                g.rect(x, y + 1, 1, 2, colour);
+    }
+    g.glare(kx, ky, kw, kh);
+
+    for (int part = 1; part <= bliss::combiParts; ++part)
+    {
+        const int y = 156 + (part - 1) * 59;
+        const auto fy = static_cast<float>(y);
+        const auto colour = partColours[static_cast<std::size_t>(part - 1)];
+        const bool partOn = part == 1 || processor.get(BlissProcessor::partId(part, "On")) > .5f;
+        g.panel(10, y, 620, 55, "PART " + juce::String(part), colour, on && partOn);
+        if (part == 1)
+            clickButton(20, fy + 22, 34, 18, "pEdit", "EDIT", false, "part 1 is the patch on the voice page. click to edit it",
+                        [this] { showPage(Page::voice); }, 9.5f, colour);
+        else
+        {
+            const auto id = BlissProcessor::partId(part, "On");
+            clickButton(20, fy + 22, 34, 18, "pOn" + juce::String(part), partOn ? "ON" : "OFF", partOn,
+                        "part " + juce::String(part) + (partOn ? ": playing. click to mute" : ": muted. click to play"),
+                        [this, id, partOn] { setPlain(id, partOn ? 0.0f : 1.0f); }, 9.5f, colour);
+        }
+        // Patch display
+        const float lx = 60, ly = fy + 16;
+        g.glass(lx, ly, 196, 30);
+        if (part == 1)
+        {
+            g.text("THIS PATCH", lx + 5, ly + 10, 9, C::red, Face::monoBold);
+            g.text(processor.romName().toUpperCase(), lx + 5, ly + 24, 12.5f, C::white, Face::sans);
+        }
+        else
+        {
+            const auto patchId = BlissProcessor::partId(part, "Patch");
+            const int index = static_cast<int>(processor.get(patchId));
+            const int bank = index / bliss::romPatches, number = index % bliss::romPatches;
+            const auto& patch = BlissProcessor::rom().at(bank, number);
+            g.text(bliss::romBankNames[static_cast<std::size_t>(bank)], lx + 5, ly + 10, 9, C::red, Face::monoBold);
+            g.text("BANK " + juce::String(bank) + juce::String(juce::CharPointer_UTF8(" \xc2\xb7 ")) + juce::String(number).paddedLeft('0', 3),
+                   lx + 60, ly + 10, 9, C::dimw);
+            g.text(patch.empty() ? juce::String("EMPTY") : patch.name.toUpperCase(), lx + 5, ly + 24, 12.5f, patch.empty() ? C::grey : C::white, Face::sans);
+            const int total = bliss::romBanks * bliss::romPatches;
+            auto pick = [this, patchId](int next)
+            {
+                setPlain(patchId, static_cast<float>(next));
+                processor.rebuildCombi();
+            };
+            clickButton(260, fy + 17, 13, 12, "pp" + juce::String(part), juce::String("<"), false, "previous patch for part " + juce::String(part),
+                        [pick, index, total] { pick((index + total - 1) % total); }, 8);
+            clickButton(274, fy + 17, 13, 12, "pn" + juce::String(part), juce::String(">"), false, "next patch for part " + juce::String(part),
+                        [pick, index, total] { pick((index + 1) % total); }, 8);
+            clickButton(260, fy + 32, 27, 12, "pb" + juce::String(part), "BANK", false, "next bank for part " + juce::String(part),
+                        [pick, bank] { pick(((bank + 1) % bliss::romBanks) * bliss::romPatches); }, 8);
+        }
+        g.glare(lx, ly, 196, 30);
+        knob(314, fy + 20, BlissProcessor::partId(part, "Level"), "LEVEL", "part " + juce::String(part) + " level", 0, colour);
+        const auto keyLo = BlissProcessor::partId(part, "KeyLo"), keyHi = BlissProcessor::partId(part, "KeyHi");
+        const auto velLo = BlissProcessor::partId(part, "VelLo"), velHi = BlissProcessor::partId(part, "VelHi");
+        const auto trans = BlissProcessor::partId(part, "Trans");
+        const bool lit = on && partOn;
+        const float bx = 352, by = fy + 27;
+        valueBox(bx, by, 46, keyLo, "KEY LO", noteName(static_cast<int>(processor.get(keyLo))), "lowest key of the zone: drag up or down, double click resets", lit);
+        valueBox(bx + 52, by, 46, keyHi, "KEY HI", noteName(static_cast<int>(processor.get(keyHi))), "highest key of the zone: drag up or down, double click resets", lit);
+        valueBox(bx + 110, by, 40, velLo, "VEL LO", juce::String(static_cast<int>(processor.get(velLo))), "softest hit this part answers. raise it for a velocity switch", lit);
+        valueBox(bx + 156, by, 40, velHi, "VEL HI", juce::String(static_cast<int>(processor.get(velHi))), "hardest hit this part answers", lit);
+        const int t = static_cast<int>(processor.get(trans));
+        valueBox(bx + 212, by, 46, trans, "TRANS", (t > 0 ? "+" : "") + juce::String(t), "transpose this part in semitones", lit);
+    }
 }
 
 void DeviceEditor::popover()

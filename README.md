@@ -1,4 +1,15 @@
-# dvd.bliss 0.12.0
+# dvd.bliss 0.13.0
+
+## COMBI (neu in 0.13)
+
+Bis zu vier Patches spielen zusammen, wie bei einer Workstation-Combi.
+
+- Part 1 ist der Patch, den du gerade bearbeitest. Parts 2-4 spielen je einen ROM-Patch (Bank + Nummer).
+- Jeder Part hat LEVEL, KEY LO/HI (Split), VEL LO/HI (Velocity-Switch) und TRANS (+-24 Halbtöne).
+- Die COMBI-Seite zeigt alle Zonen über der ganzen Tastatur. Werte-Boxen hoch oder runter ziehen, Doppelklick setzt zurück.
+- Combi-Einstellungen werden mit dem Patch gespeichert. Bank 3 COMBI ist neu gebrannt: Layer (Pad/Strings), Bass-Split, Velocity-Glocken über Pad-Teppich, Layer plus Split.
+- FX-Rack, ERA und AGE gelten für die ganze Combi.
+
 
 ## Geräte-Oberfläche (neu in 0.12)
 

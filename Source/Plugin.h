@@ -10,7 +10,7 @@
 #include <limits>
 #include <juce_audio_utils/juce_audio_utils.h>
 
-class BlissProcessor final : public juce::AudioProcessor
+class BlissProcessor final : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
     BlissProcessor();
@@ -86,6 +86,15 @@ public:
     static bool isGlobal(const juce::String& id);
     void resetToDefaults();
 
+    // COMBI: up to four parts. Part 1 is the edited patch, parts 2-4 play rom patches.
+    static juce::String partId(int part, const char* field);
+    // Rebuilds the sound of parts 2-4 from their rom patches. Called on the message thread.
+    void rebuildCombi();
+    int partActivity(int part, int card) const
+    {
+        return part <= 1 ? engine.cardActivity(card) : partEngines[static_cast<std::size_t>(part - 2)].cardActivity(card);
+    }
+
 private:
     struct Sample
     {
@@ -113,6 +122,14 @@ private:
         float sampleLevel, sparkleLevel, sparkleSpan;
         bool sparkleScatter;
         bliss::FxSettings rack;
+        struct Part
+        {
+            bool on = false;
+            float level = 1.0f;
+            int keyLo = 0, keyHi = 127, velLo = 1, velHi = 127, trans = 0;
+        };
+        bool combi = false;
+        std::array<Part, bliss::combiParts> parts {};
     };
     struct Round
     {
@@ -141,6 +158,34 @@ private:
     double bChordAge = 1.0e6;
 
     bliss::Engine engine;
+    std::array<bliss::Engine, bliss::combiParts - 1> partEngines;
+    struct PartParams
+    {
+        std::atomic<float>* on = nullptr;
+        std::atomic<float>* patch = nullptr;
+        std::atomic<float>* level = nullptr;
+        std::atomic<float>* keyLo = nullptr;
+        std::atomic<float>* keyHi = nullptr;
+        std::atomic<float>* velLo = nullptr;
+        std::atomic<float>* velHi = nullptr;
+        std::atomic<float>* trans = nullptr;
+    };
+    std::array<PartParams, bliss::combiParts> partParams {};
+    std::atomic<float>* combiParam = nullptr;
+    // Part sounds: built on the message thread, picked up by the audio thread when it can take the lock.
+    juce::SpinLock partLock;
+    std::array<bliss::Controls, bliss::combiParts - 1> pendingPartControls {}, partControls {};
+    std::array<int, bliss::combiParts - 1> builtPartPatch {-1, -1, -1};
+    bool partControlsReady = false;
+    bool combiWasOn = false;
+    void playChord(const std::array<float, 128>& notes);
+    template <typename Read>
+    Block settingsWith(Read read) const;
+    bool liveCombi = false;
+    std::array<Block::Part, bliss::combiParts> liveParts {};
+    std::array<int, bliss::combiParts - 1> seenPartPatch {-1, -1, -1};
+    int partTail = 0;
+    void handleAsyncUpdate() override { rebuildCombi(); }
     bliss::Sparkle sparkle;
     bliss::EraStage eraStage;
     bliss::FxRack fxRack;

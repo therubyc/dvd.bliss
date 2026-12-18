@@ -8,7 +8,7 @@ namespace bliss
 // The patch rom: 10 banks of 100 patches, like a 90s rack module.
 // Banks 0-8 ship in the plugin (Resources/rom.dat), bank 9 is the user's and lives in a file.
 // A patch stores only the parameters that differ from the defaults, as normalised values.
-constexpr int romBanks = 10, romPatches = 100, userBank = 9;
+constexpr int romBanks = 10, romPatches = 100, userBank = 9, combiParts = 4;
 constexpr std::array<const char*, romBanks> romBankNames {
     "KEYS", "ROM", "PADS", "COMBI", "STRINGS", "TRANCE", "BELLS", "BASS", "STABS", "USER"};
 

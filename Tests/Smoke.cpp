@@ -579,6 +579,92 @@ void testFxRack()
     require(heavy > .01f && heavy < 4.0f * base + .05f, "FX rack ran away");
 }
 
+// Plays one key and reports how many voice cards are busy in each combi part, plus the output level.
+struct CombiHit
+{
+    std::array<int, 4> busy {};
+    float level = 0.0f;
+};
+
+CombiHit playCombi(BlissProcessor& patch, int key, float velocity)
+{
+    patch.prepareToPlay(rate, blockSize);
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, key, velocity), 0);
+    CombiHit hit;
+    double sum = 0;
+    for (int i = 0; i < 80; ++i)
+    {
+        patch.processBlock(block, midi);
+        midi.clear();
+        for (int c = 0; c < 2; ++c)
+            for (int s = 0; s < blockSize; ++s)
+            {
+                const float x = block.getSample(c, s);
+                require(std::isfinite(x) && std::abs(x) < 1.0f, "Combi render left the safe range");
+                sum += static_cast<double>(x) * x;
+            }
+    }
+    for (int part = 1; part <= 4; ++part)
+        for (int card = 0; card < 16; ++card)
+            hit.busy[static_cast<std::size_t>(part - 1)] += patch.partActivity(part, card) == 2 ? 1 : 0;
+    hit.level = static_cast<float>(std::sqrt(sum / (2.0 * 80 * blockSize)));
+    midi.addEvent(juce::MidiMessage::noteOff(1, key), 0);
+    patch.processBlock(block, midi);
+    return hit;
+}
+
+void testCombi()
+{
+    BlissProcessor patch;
+    // Off: only part 1 plays, whatever the parts say.
+    patch.set(BlissProcessor::partId(2, "On"), 1);
+    auto hit = playCombi(patch, 72, .8f);
+    require(hit.busy[0] == 1 && hit.busy[1] == 0, "Combi parts played while combi was off");
+    // Key split at C4: part 1 below, part 2 (a bass rom patch) above.
+    patch.set("combiOn", 1);
+    patch.set(BlissProcessor::partId(1, "KeyHi"), 59);
+    patch.set(BlissProcessor::partId(2, "Patch"), 702);
+    patch.set(BlissProcessor::partId(2, "KeyLo"), 60);
+    patch.rebuildCombi();
+    hit = playCombi(patch, 72, .8f);
+    require(hit.busy[0] == 0 && hit.busy[1] == 1 && hit.level > .003f, "Combi upper zone did not reach part 2 only");
+    hit = playCombi(patch, 48, .8f);
+    require(hit.busy[0] == 1 && hit.busy[1] == 0, "Combi lower zone did not reach part 1 only");
+    // Velocity switch: part 3 only answers hard hits.
+    patch.set(BlissProcessor::partId(3, "On"), 1);
+    patch.set(BlissProcessor::partId(3, "VelLo"), 100);
+    hit = playCombi(patch, 50, .5f);
+    require(hit.busy[2] == 0, "Combi velocity zone let a soft hit through");
+    hit = playCombi(patch, 50, 1.0f);
+    require(hit.busy[0] == 1 && hit.busy[2] == 1, "Combi velocity zone missed a hard hit");
+    // Transpose keeps notes in range: a part shifted up 24 does not play keys that would leave MIDI.
+    patch.set(BlissProcessor::partId(3, "Trans"), 24);
+    hit = playCombi(patch, 120, 1.0f);
+    require(hit.busy[2] == 0, "Combi transpose played a note out of range");
+    // All four parts layered on one key stay bounded.
+    for (int part = 1; part <= 4; ++part)
+    {
+        patch.set(BlissProcessor::partId(part, "KeyLo"), 0);
+        patch.set(BlissProcessor::partId(part, "KeyHi"), 127);
+        patch.set(BlissProcessor::partId(part, "VelLo"), 1);
+        patch.set(BlissProcessor::partId(part, "Level"), 1);
+        if (part > 1)
+            patch.set(BlissProcessor::partId(part, "On"), 1);
+    }
+    patch.set(BlissProcessor::partId(3, "Trans"), 0);
+    hit = playCombi(patch, 60, 1.0f);
+    require(hit.busy[0] == 1 && hit.busy[1] == 1 && hit.busy[2] == 1 && hit.busy[3] == 1, "Combi layer did not play all parts");
+    // Combi settings travel with the plugin state.
+    juce::MemoryBlock saved;
+    patch.getStateInformation(saved);
+    BlissProcessor restored;
+    restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    require(restored.get("combiOn") > .5f && static_cast<int>(restored.get(BlissProcessor::partId(2, "Patch"))) == 702,
+            "Combi state did not recall");
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -695,6 +781,26 @@ int main(int argc, char** argv)
                     if (stream) { stream->setPosition(0); stream->truncate(); }
                     juce::PNGImageFormat png;
                     require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write the popover snapshot");
+                }
+                // COMBI page: switch it on, wake part 2, browse its patch and drag its zone.
+                click(350 + 3 * 26 + 12, 27);
+                require(pages->page() == DeviceEditor::Page::combi, "The COMBI button did not open the combi page");
+                click(118, 87);
+                require(preview.get("combiOn") == 1.0f, "Clicking ON did not switch the combi on");
+                click(37, 246);
+                require(preview.get(BlissProcessor::partId(2, "On")) == 1.0f, "Clicking part 2 ON did not wake it");
+                click(280, 238);
+                require(static_cast<int>(preview.get(BlissProcessor::partId(2, "Patch"))) == 201, "The part 2 arrow did not browse");
+                drag(375, 250, 375, 194);
+                require(preview.get(BlissProcessor::partId(2, "KeyLo")) > 40.0f, "Dragging KEY LO did not move the zone");
+                drag(352 + 52 + 23, 191, 352 + 52 + 23, 216);
+                require(preview.get(BlissProcessor::partId(1, "KeyHi")) < 100.0f, "Dragging part 1 KEY HI did not move the zone");
+                click(37, 305);
+                {
+                    auto stream = folderFor().getChildFile("dvd.bliss-device-combi.png").createOutputStream();
+                    if (stream) { stream->setPosition(0); stream->truncate(); }
+                    juce::PNGImageFormat png;
+                    require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write the combi snapshot");
                 }
                 pages->showPage(DeviceEditor::Page::lab);
                 require(pages->getWidth() > 1000, "LAB did not open the classic editor");
@@ -822,6 +928,7 @@ int main(int argc, char** argv)
         testRomAgeEra();
         testEngines();
         testFxRack();
+        testCombi();
         const bool bankDemo = argc > 2 && juce::String(argv[1]) == "--rack-demo";
         const bool sweepDemo = argc > 2 && juce::String(argv[1]) == "--sweep-demo";
         renderBank(6, 18, bankDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
@@ -846,7 +953,7 @@ int main(int argc, char** argv)
             demonstration.applyGainRamp(demonstration.getNumSamples() - 24000, 24000, 1.0f, 0.0f);
             require(writer && writer->writeFromAudioSampleBuffer(demonstration, 0, demonstration.getNumSamples()), "Demo render failed");
         }
-        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA, rom, voice engines and FX rack passed. Peak block RMS " << loudest << '\n';
+        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA, rom, voice engines, FX rack and combi passed. Peak block RMS " << loudest << '\n';
     }
     catch (const std::exception& e)
     {

@@ -391,6 +391,44 @@ int demo(const juce::File& folder)
     return 0;
 }
 
+// COMBI bank: every patch becomes a combi. Part 1 is the burned sound; the other parts point at rom patches.
+// Styles rotate: pad/strings layer, bass split, velocity bell switch over a pad bed, layer plus split.
+void addCombi(bliss::RomPatch& captured, int index, std::mt19937& random, BlissProcessor& patch)
+{
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    auto put = [&](const juce::String& id, float plain)
+    {
+        captured.values.emplace_back(id, patch.state.getParameter(id)->convertTo0to1(plain));
+    };
+    auto pick = [&](int bank) { return static_cast<float>(bank * bliss::romPatches + static_cast<int>(random() % 40)); };
+    put("combiOn", 1);
+    const int style = index % 4;
+    if (style == 0 || style == 3)
+    {
+        put("part2On", 1);
+        put("part2Patch", pick(unit(random) < .5f ? 2 : 4));
+        put("part2Level", .4f + .25f * unit(random));
+    }
+    if (style == 1 || style == 3)
+    {
+        put("part1KeyLo", 55);
+        put("part3On", 1);
+        put("part3Patch", pick(7));
+        put("part3KeyHi", 54);
+        put("part3Level", .7f + .15f * unit(random));
+    }
+    if (style == 2)
+    {
+        put("part2On", 1);
+        put("part2Patch", pick(6));
+        put("part2VelLo", 96);
+        put("part2Level", .5f + .2f * unit(random));
+        put("part3On", 1);
+        put("part3Patch", pick(2));
+        put("part3Level", .35f + .2f * unit(random));
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -404,6 +442,7 @@ int main(int argc, char** argv)
     const auto names = BlissProcessor::presetNames();
     std::mt19937 random(0x0b1155u);
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    std::mt19937 combiRandom(0xc0b1u);
     BlissProcessor patch;
     juce::String text;
     for (int bank = 0; bank < static_cast<int>(rules.size()); ++bank)
@@ -417,6 +456,8 @@ int main(int argc, char** argv)
             patch.set("era", static_cast<float>(era));
             auto captured = patch.capture(name);
             captured.era = era;
+            if (bank == 3)
+                addCombi(captured, burned, combiRandom, patch);
             text << bliss::Rom::encode(bank, burned, captured) << '\n';
             prints.push_back(result.print);
             used.push_back(name);
