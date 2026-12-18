@@ -709,6 +709,60 @@ void testSeq()
     require(patch.seqPlayhead[0].load() == -1, "Seq playhead did not stop when the seq was switched off");
 }
 
+// Renders a short SEQ demo: a trance patch, a held chord and three lanes of different lengths.
+void renderSeqDemo(const juce::String& destination)
+{
+    BlissProcessor patch;
+    patch.loadRomPatch(5, 0);
+    patch.set("bpm", 138);
+    patch.set("seqOn", 1);
+    patch.set("seqGate", .45f);
+    patch.set("seqLenNote", 16);
+    patch.set("seqLenVel", 12);
+    patch.set("seqLenMod", 10);
+    constexpr std::array<int, 16> notes {0, 0, 12, 0, 7, 0, 12, 0, 0, 5, 12, 0, 7, 0, 12, 3};
+    constexpr std::array<int, 16> rests {1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1};
+    for (int s = 0; s < 16; ++s)
+    {
+        patch.set(BlissProcessor::seqId("Note", s + 1), static_cast<float>(notes[static_cast<std::size_t>(s)]));
+        patch.set(BlissProcessor::seqId("Step", s + 1), static_cast<float>(rests[static_cast<std::size_t>(s)]));
+        patch.set(BlissProcessor::seqId("Vel", s + 1), s % 3 == 0 ? 1.0f : .55f);
+        patch.set(BlissProcessor::seqId("Mod", s + 1), std::sin(static_cast<float>(s) * .63f));
+    }
+    patch.set("seqModDepth", .6f);
+    patch.prepareToPlay(rate, blockSize);
+    const int total = static_cast<int>(rate * 14.0);
+    juce::AudioBuffer<float> out(2, total), block(2, blockSize);
+    juce::MidiBuffer midi;
+    const int change = static_cast<int>(rate * 7.0), stop = static_cast<int>(rate * 13.0);
+    for (int offset = 0; offset + blockSize <= total; offset += blockSize)
+    {
+        midi.clear();
+        if (offset == 0)
+            for (int key : {57, 60, 64})
+                midi.addEvent(juce::MidiMessage::noteOn(1, key, .9f), 0);
+        if (offset <= change && change < offset + blockSize)
+        {
+            for (int key : {57, 60, 64})
+                midi.addEvent(juce::MidiMessage::noteOff(1, key), change - offset);
+            for (int key : {53, 57, 60})
+                midi.addEvent(juce::MidiMessage::noteOn(1, key, .9f), change - offset);
+        }
+        if (offset <= stop && stop < offset + blockSize)
+            for (int key : {53, 57, 60})
+                midi.addEvent(juce::MidiMessage::noteOff(1, key), stop - offset);
+        patch.processBlock(block, midi);
+        for (int c = 0; c < 2; ++c)
+            out.copyFrom(c, offset, block, c, 0, blockSize);
+    }
+    const auto path = juce::File::getCurrentWorkingDirectory().getChildFile(destination);
+    require(!path.existsAsFile(), "Seq demo path already exists");
+    std::unique_ptr<juce::OutputStream> stream = path.createOutputStream();
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions().withSampleRate(rate).withNumChannels(2).withBitsPerSample(24));
+    require(writer && writer->writeFromAudioSampleBuffer(out, 0, out.getNumSamples()), "Seq demo render failed");
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -993,6 +1047,8 @@ int main(int argc, char** argv)
         testFxRack();
         testCombi();
         testSeq();
+        if (argc > 2 && juce::String(argv[1]) == "--seq-demo")
+            renderSeqDemo(juce::String::fromUTF8(argv[2]));
         const bool bankDemo = argc > 2 && juce::String(argv[1]) == "--rack-demo";
         const bool sweepDemo = argc > 2 && juce::String(argv[1]) == "--sweep-demo";
         renderBank(6, 18, bankDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
