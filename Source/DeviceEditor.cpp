@@ -282,6 +282,7 @@ void DeviceEditor::render()
         case Page::fx: fxPage(); break;
         case Page::chord: chordPage(); break;
         case Page::combi: combiPage(); break;
+        case Page::seq: seqPage(); break;
         default: voicePage(); break;
     }
     popover();
@@ -295,6 +296,7 @@ void DeviceEditor::render()
         message = current == Page::voice ? "engine, mix, filter, amp. click a knob to see what moves it, drag a mod handle onto a knob"
                 : current == Page::mod ? "every route of the matrix. click a source or target to change it, drag a bar for depth"
                 : current == Page::fx ? "space, ensemble, delay and hall after the voices. 0 = off"
+                : current == Page::seq ? "seq: three lanes with their own lengths. hold keys and the lanes play them"
                 : current == Page::combi ? "combi: drag the zone boxes up or down. a zone can split the keyboard or switch by velocity"
                 : "chords are optional. off = the synth plays exactly what you press";
     canvas.text("> " + message.substring(0, 130), 8, 407.5f, 10.5f, C::white);
@@ -346,18 +348,18 @@ void DeviceEditor::header()
     g.text("LOCK", 309, 18, 9, lockHot ? C::red : C::silk, Face::monoMedium);
     g.led(334, 12, locked);
 
-    constexpr std::array<const char*, 5> pages {"VOICE", "MOD", "FX", "COMBI", "LAB"};
-    constexpr std::array<const char*, 5> pageHelp {"the synth: engine, mix, filter, amp, voices", "the modulation matrix: ten routes, lfos, env 3",
+    constexpr std::array<const char*, 6> pages {"VOICE", "MOD", "FX", "COMBI", "SEQ", "LAB"};
+    constexpr std::array<const char*, 6> pageHelp {"the synth: engine, mix, filter, amp, voices", "the modulation matrix: ten routes, lfos, env 3",
         "space, ensemble, delay, hall, sparkle and the arp", "combi: four patches at once with key and velocity zones",
-        "the classic editor: drawn sweeps, voicing, read, print and hit pads"};
-    constexpr std::array<Page, 5> targets {Page::voice, Page::mod, Page::fx, Page::combi, Page::lab};
+        "seq: note, velocity and mod lanes with their own lengths", "the classic editor: drawn sweeps, voicing, read, print and hit pads"};
+    constexpr std::array<Page, 6> targets {Page::voice, Page::mod, Page::fx, Page::combi, Page::seq, Page::lab};
     for (int k = 0; k < static_cast<int>(pages.size()); ++k)
     {
-        const float x = 350.0f + static_cast<float>(k) * 26;
+        const float x = 345.0f + static_cast<float>(k) * 23;
         const auto target = targets[static_cast<std::size_t>(k)];
-        g.led(x + 10, 13, current == target);
-        clickButton(x, 20, 24, 15, juce::String("pg") + pages[static_cast<std::size_t>(k)], pages[static_cast<std::size_t>(k)], false,
-                    pageHelp[static_cast<std::size_t>(k)], [this, target] { showPage(target); }, 8.5f);
+        g.led(x + 9, 13, current == target);
+        clickButton(x, 20, 21, 15, juce::String("pg") + pages[static_cast<std::size_t>(k)], pages[static_cast<std::size_t>(k)], false,
+                    pageHelp[static_cast<std::size_t>(k)], [this, target] { showPage(target); }, 8);
     }
 
     // chord mini overview
@@ -1128,6 +1130,96 @@ void DeviceEditor::combiPage()
         valueBox(bx + 156, by, 40, velHi, "VEL HI", juce::String(static_cast<int>(processor.get(velHi))), "hardest hit this part answers", lit);
         const int t = static_cast<int>(processor.get(trans));
         valueBox(bx + 212, by, 46, trans, "TRANS", (t > 0 ? "+" : "") + juce::String(t), "transpose this part in semitones", lit);
+    }
+}
+
+void DeviceEditor::seqPage()
+{
+    auto& g = canvas;
+    const bool on = processor.get("seqOn") > .5f;
+    g.panel(10, 76, 620, 44, "SEQ", C::orange, on);
+    clickButton(70, 80, 44, 15, "seqOn", on ? "ON" : "OFF", on, "seq: three lanes, each with its own length, play what you hold",
+                [this, on] { setPlain("seqOn", on ? 0.0f : 1.0f); }, 10.5f, C::orange);
+    const int rate = static_cast<int>(processor.get("seqRate"));
+    constexpr std::array<const char*, 4> rates {"1/32", "1/16", "1/8", "1/4"};
+    g.text("RATE", 150, 88, 8.5f, C::silk, Face::monoMedium, 0);
+    clickButton(132, 92, 36, 16, "seqRate", rates[static_cast<std::size_t>(std::clamp(rate, 0, 3))], false, "step length: click to change",
+                [this, rate] { setPlain("seqRate", static_cast<float>((rate + 1) % 4)); }, 10);
+    valueBox(180, 92, 40, "seqGate", "GATE", juce::String(juce::roundToInt(processor.get("seqGate") * 100)) + "%",
+             "how long each step holds the notes", on);
+    const int target = static_cast<int>(processor.get("seqModTarget"));
+    constexpr std::array<const char*, 5> targets {"CUTOFF", "RES", "DRIVE", "LEVEL", "PAN"};
+    g.text("MOD TO", 271, 88, 8.5f, C::silk, Face::monoMedium, 0);
+    clickButton(246, 92, 50, 16, "seqTarget", targets[static_cast<std::size_t>(std::clamp(target, 0, 4))], false,
+                "what the mod lane moves: click to change", [this, target] { setPlain("seqModTarget", static_cast<float>((target + 1) % 5)); }, 9.5f);
+    const float depth = processor.get("seqModDepth");
+    valueBox(304, 92, 40, "seqModDepth", "DEPTH", (depth > 0 ? "+" : "") + juce::String(juce::roundToInt(depth * 100)),
+             "how far the mod lane moves its target", on);
+    g.text(on ? "hold keys: the note lane gates and transposes them" : "off: keys play as usual", 356, 104, 9.5f, C::m4, Face::monoMedium);
+
+    struct Lane
+    {
+        const char* name;
+        const char* field;
+        const char* length;
+        int y, h;
+        const char* help;
+    };
+    const std::array<Lane, 3> lanes {{
+        {"NOTE", "Note", "seqLenNote", 126, 96, "note lane: click the top button for rest or play, drag the bar to transpose (-12..+12)"},
+        {"VEL", "Vel", "seqLenVel", 226, 80, "velocity lane: drag each bar for accents"},
+        {"MOD", "Mod", "seqLenMod", 310, 82, "mod lane: drag each bar, it moves the mod target"}}};
+    for (std::size_t l = 0; l < lanes.size(); ++l)
+    {
+        const auto& lane = lanes[l];
+        g.panel(10, lane.y, 620, lane.h, lane.name, C::orange, on);
+        const int length = static_cast<int>(processor.get(lane.length));
+        valueBox(20, static_cast<float>(lane.y + 38), 40, lane.length, "LEN", juce::String(length),
+                 "lane length in steps. different lengths drift against each other", on);
+        const int head = processor.seqPlayhead[l].load(std::memory_order_relaxed);
+        for (int s = 0; s < bliss::seqSteps; ++s)
+        {
+            const float x = 70.0f + static_cast<float>(s) * 34.5f;
+            const bool inside = s < length;
+            const bool playing = on && head == s;
+            float barY = static_cast<float>(lane.y) + 20, barH = static_cast<float>(lane.h) - 26;
+            if (l == 0)
+            {
+                const auto stepId = BlissProcessor::seqId("Step", s + 1);
+                const bool lit = processor.get(stepId) > .5f;
+                clickButton(x, barY, 31, 12, "ss" + juce::String(s), juce::String(s + 1), lit && inside, lit ? "step " + juce::String(s + 1) + ": plays. click for rest"
+                            : "step " + juce::String(s + 1) + ": rest. click to play", [this, stepId, lit] { setPlain(stepId, lit ? 0.0f : 1.0f); }, 8.5f, C::orange);
+                barY += 15;
+                barH -= 15;
+            }
+            const auto param = BlissProcessor::seqId(lane.field, s + 1);
+            Region r {x, barY, 31, barH, param, param, juce::String(lane.help), juce::String(lane.name)};
+            r.vertical = true;
+            const bool hot = reg(r);
+            g.glass(x, barY, 31, barH);
+            const float v = processor.get(param);
+            const bool rest = l == 0 && processor.get(BlissProcessor::seqId("Step", s + 1)) < .5f;
+            const auto colour = !inside || !on || rest ? C::m4 : playing ? C::red : hot ? C::redh : C::white;
+            if (l == 1)
+            {
+                const float h = std::floor(v * (barH - 12));
+                g.rect(x + 7, barY + barH - 11 - h, 17, h, colour);
+                g.text(juce::String(juce::roundToInt(v * 100)), x + 15.5f, barY + barH - 2.5f, 8, inside ? C::dimw : C::m4, Face::mono, 0);
+            }
+            else
+            {
+                const float scale = l == 0 ? v / 12.0f : v;
+                const float mid = std::floor(barY + (barH - 10) / 2);
+                const float h = std::floor(std::abs(scale) * (barH - 14) / 2);
+                g.line(x + 3, mid, x + 28, mid, C::m5, 1);
+                g.rect(x + 7, scale >= 0 ? mid - h : mid + 1, 17, std::max(h, 1.0f), colour);
+                const int shown = l == 0 ? static_cast<int>(v) : juce::roundToInt(v * 100);
+                g.text((shown > 0 ? "+" : "") + juce::String(shown), x + 15.5f, barY + barH - 2.5f, 8, inside ? C::dimw : C::m4, Face::mono, 0);
+            }
+            if (playing)
+                g.box(x - 1, barY - 1, 33, barH + 2, C::red);
+            g.glare(x, barY, 31, barH);
+        }
     }
 }
 

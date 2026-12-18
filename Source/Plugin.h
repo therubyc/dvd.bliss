@@ -88,6 +88,9 @@ public:
 
     // COMBI: up to four parts. Part 1 is the edited patch, parts 2-4 play rom patches.
     static juce::String partId(int part, const char* field);
+    // SEQ lanes: note (gate + transpose), velocity, mod. Playheads for the editor (-1 = stopped).
+    static juce::String seqId(const juce::String& field, int step);
+    std::array<std::atomic<int>, 3> seqPlayhead {};
     // Rebuilds the sound of parts 2-4 from their rom patches. Called on the message thread.
     void rebuildCombi();
     int partActivity(int part, int card) const
@@ -128,6 +131,14 @@ private:
             float level = 1.0f;
             int keyLo = 0, keyHi = 127, velLo = 1, velHi = 127, trans = 0;
         };
+        bool seqOn = false;
+        double seqBeats = .25;
+        float seqGate = .55f, seqModDepth = 0.0f;
+        int seqModTarget = 0;
+        std::array<int, 3> seqLength {16, 16, 16};
+        std::array<bool, bliss::seqSteps> seqStep {};
+        std::array<int, bliss::seqSteps> seqNote {};
+        std::array<float, bliss::seqSteps> seqVel {}, seqMod {};
         bool combi = false;
         std::array<Part, bliss::combiParts> parts {};
     };
@@ -179,6 +190,21 @@ private:
     bool partControlsReady = false;
     bool combiWasOn = false;
     void playChord(const std::array<float, 128>& notes);
+    void updateSeq(const Block&);
+    struct SeqParams
+    {
+        std::array<std::atomic<float>*, bliss::seqSteps> step {}, note {}, vel {}, mod {};
+        std::array<std::atomic<float>*, 3> length {};
+        std::atomic<float>* on = nullptr;
+        std::atomic<float>* rate = nullptr;
+        std::atomic<float>* gate = nullptr;
+        std::atomic<float>* target = nullptr;
+        std::atomic<float>* depth = nullptr;
+    } seqParams;
+    long long seqTick = std::numeric_limits<long long>::min();
+    int seqNoteStep = 0, seqVelStep = 0, seqModStep = 0;
+    bool seqOpen = false;
+    float seqModLevel = 0.0f;
     template <typename Read>
     Block settingsWith(Read read) const;
     bool liveCombi = false;

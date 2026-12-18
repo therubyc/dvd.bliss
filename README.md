@@ -1,4 +1,15 @@
-# dvd.bliss 0.13.0
+# dvd.bliss 0.14.0
+
+## SEQ (neu in 0.14)
+
+Ein Step-Sequencer mit drei Spuren, die gehaltene Tasten spielen. Jede Spur hat ihre eigene Länge (1-16 Steps), dadurch laufen sie gegeneinander (Polymeter).
+
+- NOTE: Step an oder Pause, Transpose -12..+12 pro Step.
+- VEL: Velocity pro Step für Akzente.
+- MOD: Wert pro Step, bewegt CUTOFF, RES, DRIVE, LEVEL oder PAN (MOD TO + DEPTH).
+- RATE 1/32 bis 1/4, GATE für die Notenlänge. Läuft zum Host-Tempo, sonst zum BPM des Plugins.
+- Gilt für die ganze Combi. Spuren werden mit dem Patch gespeichert.
+
 
 ## COMBI (neu in 0.13)
 
