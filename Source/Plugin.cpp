@@ -1395,8 +1395,14 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         wetOutput[1] += shimmer[1];
         wetOutput = fxRack.process(wetOutput, b.rack);
         // Keep the instrument transparent at ordinary pad levels and contain outliers.
-        left[i] = wetOutput[0] / (1.0f + 0.24f * std::abs(wetOutput[0]));
-        right[i] = wetOutput[1] / (1.0f + 0.24f * std::abs(wetOutput[1]));
+        // Safety ceiling: transparent below 0.88, never reaches 0.98, whatever the rack and patch do.
+        const auto ceiling = [](float x)
+        {
+            const float level = std::abs(x);
+            return level < .88f ? x : std::copysign(.88f + .1f * std::tanh((level - .88f) * 10.0f), x);
+        };
+        left[i] = ceiling(wetOutput[0] / (1.0f + 0.24f * std::abs(wetOutput[0])));
+        right[i] = ceiling(wetOutput[1] / (1.0f + 0.24f * std::abs(wetOutput[1])));
         record(dry[0], dry[1], left[i], right[i]);
         if (padAudioAccess)
         {
