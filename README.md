@@ -1,4 +1,16 @@
-# dvd.bliss 0.11.0
+# dvd.bliss 0.12.0
+
+## Geräte-Oberfläche (neu in 0.12)
+
+Das Plugin öffnet jetzt als Gerät im Pixel-Look (640 x 410 Pixel, doppelt skaliert, Standard 1280 x 820, frei skalierbar im Seitenverhältnis).
+
+- Kopf: ROM-Anzeige mit Bank und Nummer, `<` `>` zum Blättern, BURN, ERA 82/91/98 mit LOCK, Seiten VOICE/MOD/FX/LAB, Chord-Mini (Klick öffnet die Chord-Seite).
+- Bankzeile: die zehn ROM-Banken direkt anklickbar.
+- VOICE: ENGINE (VA/SUPER/WAVE/TINE/REED mit je vier Reglern + DRIFT), MIX, VOICES (8 Voice Cards, POLY/MONO/ARP, AGE, CONTOUR), FILTER (11 Kerne), AMP.
+- Mod-Leiste: acht Quellen. Den Griff unter einer Quelle auf einen Regler ziehen legt eine Route an. Klick auf einen Regler zeigt, was ihn bewegt (Tiefe ziehen, entfernen, + ADD).
+- MOD: alle 10 Routen, LFOs und ENV 3. FX: Space, Ensemble, Disc Delay, Hall, Sparkle, Arp. CHORD: Chord Lane optional, standardmäßig aus.
+- LAB: die bisherige Oberfläche mit allen Detailseiten (Sweep, Rack 24, Pads).
+- Schriften: Inter und JetBrains Mono (SIL Open Font License, Lizenzen in `Resources/fonts/`).
 
 ## Engines und FX-Rack (neu in 0.11)
 

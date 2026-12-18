@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
-project(dvd_bliss VERSION 0.11.0 LANGUAGES C CXX)
+project(dvd_bliss VERSION 0.12.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,8 +37,10 @@ juce_add_plugin(dvd_bliss
     VST3_AUTO_MANIFEST ${bliss_manifest}
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(dvd_bliss PRIVATE Source/Plugin.cpp Source/Editor.cpp Source/MatrixEditor.cpp)
-juce_add_binary_data(dvd_bliss_rom SOURCES Resources/rom.dat)
+target_sources(dvd_bliss PRIVATE Source/Plugin.cpp Source/Editor.cpp Source/MatrixEditor.cpp Source/DeviceEditor.cpp)
+juce_add_binary_data(dvd_bliss_rom SOURCES Resources/rom.dat
+    Resources/fonts/Inter-Medium.ttf Resources/fonts/Inter-SemiBold.ttf
+    Resources/fonts/JetBrainsMono-Regular.ttf Resources/fonts/JetBrainsMono-Medium.ttf Resources/fonts/JetBrainsMono-Bold.ttf)
 
 if(MSVC)
     target_compile_options(dvd_bliss PRIVATE /utf-8)
