@@ -1,6 +1,22 @@
-# dvd.bliss 0.10.0
+# dvd.bliss 0.11.0
 
-## ROM, ERA und AGE (neu in 0.10)
+## Engines und FX-Rack (neu in 0.11)
+
+Statt des DCO-Paars kann jede Stimme eine von vier neuen **Engines** spielen. Danach laufen wie gewohnt Mixer, Filter und Hüllkurve. Jede Engine hat vier Regler:
+
+| Engine | Regler | Klang |
+| --- | --- | --- |
+| VA | (DCO-Paar wie bisher) | Klassischer Analog-Synth, Rack 24 |
+| SUPER | DETUNE, MIX, SUB, SPREAD | Sieben verstimmte Sägezähne, Sub-Rechteck, Stereo-Breite pro Stimme |
+| WAVE | POS, ENV, BITS, SCAN | Acht ROM-Wellen (Sinus bis Digital), abklingender Positions-Sweep, Bittiefe, LFO-Scan |
+| TINE | BARK, BELL, DECAY, PICKUP | E-Piano: FM-Bark beim Anschlag, Tine-Glocke, natürliches Abklingen (hohe Töne kürzer), Pickup-Asymmetrie |
+| REED | GROWL, BRIGHT, DECAY, BUZZ | Reed-Piano: Anschlag-Growl, zweite Harmonische, Abklingen, harter Reed-Buzz |
+
+Das **FX-Rack** liegt hinter den bisherigen Effekten, in fester Reihenfolge: **DRIVE** (Band-Wärme), **ENSEMBLE** (dreiphasiger String-Chorus), **DELAY** (Ping-Pong im Songtempo, 1/16 bis 1/2), **REVERB** (Hall mit acht Leitungen). Steht ein Anteil auf 0, ist die Einheit aus, alte Patches klingen also gleich.
+
+Das ROM ist mit den Engines und dem Rack neu gebrannt. Jede Bank startet mit handgebauten Seeds, zum Beispiel KEYS 000 **Deep Tines**, 001 **Suitcase Night** (Tremolo und Autopan), 003 **Basement Reed**, ROM 000 **Vowel Rom**, STRINGS 000 **Super Strings**, TRANCE 000 **Euphoria Lead**, BASS 001 **Super Sub Bass**. Engines und Rack bekommen ihre Regler mit der Geräte-Oberfläche im nächsten Schritt; bis dahin erreichst du sie über die ROM-Patches und die Host-Automation.
+
+## ROM, ERA und AGE (seit 0.10)
 
 dvd.bliss arbeitet jetzt wie ein 90er-Rackmodul mit einem **ROM aus 10 Bänken mit je 100 Patches**. Die Bänke 0–8 sind ab Werk gefüllt (900 Patches), Bank 9 gehört dir.
 

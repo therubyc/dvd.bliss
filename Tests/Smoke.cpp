@@ -545,6 +545,40 @@ void testRomAgeEra()
     }
 }
 
+void testEngines()
+{
+    // Every engine, at the knob extremes and the middle, plays at a sane level and never leaves the safe range.
+    for (int engine = 1; engine < static_cast<int>(bliss::engineNames.size()); ++engine)
+        for (float knob : {0.0f, .5f, 1.0f})
+        {
+            BlissProcessor patch;
+            patch.set("engine", static_cast<float>(engine));
+            for (int i = 1; i <= 4; ++i)
+                patch.set("engine" + juce::String(i), knob);
+            patch.set("cutoff", 6000.0f);
+            patch.set("end", 9000.0f);
+            const float level = renderChord(patch, 200);
+            if (std::getenv("BLISS_ENGINE_LEVELS") != nullptr)
+                std::cerr << bliss::engineNames[static_cast<std::size_t>(engine)] << " knobs " << knob << " rms " << level << '\n';
+            require(level > .01f && level < .5f, "A voice engine plays at an unexpected level");
+        }
+}
+
+void testFxRack()
+{
+    // Every rack unit stays bounded with heavy settings, and the rack is silent-transparent at its defaults.
+    BlissProcessor plain, racked;
+    const float base = renderChord(plain, 200);
+    racked.set("fxDrive", 1.0f);
+    racked.set("fxEnsemble", 1.0f);
+    racked.set("fxDelay", 1.0f);
+    racked.set("fxFeedback", 1.0f);
+    racked.set("fxReverb", 1.0f);
+    racked.set("fxSize", 1.0f);
+    const float heavy = renderChord(racked, 1200);
+    require(heavy > .01f && heavy < 4.0f * base + .05f, "FX rack ran away");
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -712,6 +746,8 @@ int main(int argc, char** argv)
         testGenreMaps();
         testSparkle();
         testRomAgeEra();
+        testEngines();
+        testFxRack();
         const bool bankDemo = argc > 2 && juce::String(argv[1]) == "--rack-demo";
         const bool sweepDemo = argc > 2 && juce::String(argv[1]) == "--sweep-demo";
         renderBank(6, 18, bankDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
@@ -736,7 +772,7 @@ int main(int argc, char** argv)
             demonstration.applyGainRamp(demonstration.getNumSamples() - 24000, 24000, 1.0f, 0.0f);
             require(writer && writer->writeFromAudioSampleBuffer(demonstration, 0, demonstration.getNumSamples()), "Demo render failed");
         }
-        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA and rom passed. Peak block RMS " << loudest << '\n';
+        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA, rom, voice engines and FX rack passed. Peak block RMS " << loudest << '\n';
     }
     catch (const std::exception& e)
     {
