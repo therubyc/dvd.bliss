@@ -579,6 +579,190 @@ void testFxRack()
     require(heavy > .01f && heavy < 4.0f * base + .05f, "FX rack ran away");
 }
 
+// Plays one key and reports how many voice cards are busy in each combi part, plus the output level.
+struct CombiHit
+{
+    std::array<int, 4> busy {};
+    float level = 0.0f;
+};
+
+CombiHit playCombi(BlissProcessor& patch, int key, float velocity)
+{
+    patch.prepareToPlay(rate, blockSize);
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, key, velocity), 0);
+    CombiHit hit;
+    double sum = 0;
+    for (int i = 0; i < 80; ++i)
+    {
+        patch.processBlock(block, midi);
+        midi.clear();
+        for (int c = 0; c < 2; ++c)
+            for (int s = 0; s < blockSize; ++s)
+            {
+                const float x = block.getSample(c, s);
+                require(std::isfinite(x) && std::abs(x) < 1.0f, "Combi render left the safe range");
+                sum += static_cast<double>(x) * x;
+            }
+    }
+    for (int part = 1; part <= 4; ++part)
+        for (int card = 0; card < 16; ++card)
+            hit.busy[static_cast<std::size_t>(part - 1)] += patch.partActivity(part, card) == 2 ? 1 : 0;
+    hit.level = static_cast<float>(std::sqrt(sum / (2.0 * 80 * blockSize)));
+    midi.addEvent(juce::MidiMessage::noteOff(1, key), 0);
+    patch.processBlock(block, midi);
+    return hit;
+}
+
+void testCombi()
+{
+    BlissProcessor patch;
+    // Off: only part 1 plays, whatever the parts say.
+    patch.set(BlissProcessor::partId(2, "On"), 1);
+    auto hit = playCombi(patch, 72, .8f);
+    require(hit.busy[0] == 1 && hit.busy[1] == 0, "Combi parts played while combi was off");
+    // Key split at C4: part 1 below, part 2 (a bass rom patch) above.
+    patch.set("combiOn", 1);
+    patch.set(BlissProcessor::partId(1, "KeyHi"), 59);
+    patch.set(BlissProcessor::partId(2, "Patch"), 702);
+    patch.set(BlissProcessor::partId(2, "KeyLo"), 60);
+    patch.rebuildCombi();
+    hit = playCombi(patch, 72, .8f);
+    require(hit.busy[0] == 0 && hit.busy[1] == 1 && hit.level > .003f, "Combi upper zone did not reach part 2 only");
+    hit = playCombi(patch, 48, .8f);
+    require(hit.busy[0] == 1 && hit.busy[1] == 0, "Combi lower zone did not reach part 1 only");
+    // Velocity switch: part 3 only answers hard hits.
+    patch.set(BlissProcessor::partId(3, "On"), 1);
+    patch.set(BlissProcessor::partId(3, "VelLo"), 100);
+    hit = playCombi(patch, 50, .5f);
+    require(hit.busy[2] == 0, "Combi velocity zone let a soft hit through");
+    hit = playCombi(patch, 50, 1.0f);
+    require(hit.busy[0] == 1 && hit.busy[2] == 1, "Combi velocity zone missed a hard hit");
+    // Transpose keeps notes in range: a part shifted up 24 does not play keys that would leave MIDI.
+    patch.set(BlissProcessor::partId(3, "Trans"), 24);
+    hit = playCombi(patch, 120, 1.0f);
+    require(hit.busy[2] == 0, "Combi transpose played a note out of range");
+    // All four parts layered on one key stay bounded.
+    for (int part = 1; part <= 4; ++part)
+    {
+        patch.set(BlissProcessor::partId(part, "KeyLo"), 0);
+        patch.set(BlissProcessor::partId(part, "KeyHi"), 127);
+        patch.set(BlissProcessor::partId(part, "VelLo"), 1);
+        patch.set(BlissProcessor::partId(part, "Level"), 1);
+        if (part > 1)
+            patch.set(BlissProcessor::partId(part, "On"), 1);
+    }
+    patch.set(BlissProcessor::partId(3, "Trans"), 0);
+    hit = playCombi(patch, 60, 1.0f);
+    require(hit.busy[0] == 1 && hit.busy[1] == 1 && hit.busy[2] == 1 && hit.busy[3] == 1, "Combi layer did not play all parts");
+    // Combi settings travel with the plugin state.
+    juce::MemoryBlock saved;
+    patch.getStateInformation(saved);
+    BlissProcessor restored;
+    restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    require(restored.get("combiOn") > .5f && static_cast<int>(restored.get(BlissProcessor::partId(2, "Patch"))) == 702,
+            "Combi state did not recall");
+}
+
+void testSeq()
+{
+    BlissProcessor patch;
+    patch.set("seqOn", 1);
+    patch.set("seqRate", 1);
+    patch.set("bpm", 120);
+    patch.set(BlissProcessor::seqId("Note", 1), 12);
+    patch.set(BlissProcessor::seqId("Step", 2), 0);
+    patch.set("seqLenNote", 3);
+    patch.set("seqLenVel", 4);
+    patch.set("seqModTarget", 3);
+    patch.set("seqModDepth", 1);
+    patch.set(BlissProcessor::seqId("Mod", 1), -1);
+    patch.prepareToPlay(rate, blockSize);
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, .9f), 0);
+    bool upOctave = false, restSilent = true, plain = false;
+    int longestNote = 0, longestVel = 0;
+    for (int i = 0; i < 400; ++i)
+    {
+        patch.processBlock(block, midi);
+        midi.clear();
+        for (int c = 0; c < 2; ++c)
+            for (int s = 0; s < blockSize; ++s)
+                require(std::isfinite(block.getSample(c, s)) && std::abs(block.getSample(c, s)) < 1.0f, "Seq render left the safe range");
+        const int noteStep = patch.seqPlayhead[0].load(), velStep = patch.seqPlayhead[1].load();
+        const auto keys = patch.soundingKeys();
+        const bool has60 = ((keys[0] >> 60) & 1u) != 0, has72 = ((keys[1] >> (72 - 64)) & 1u) != 0;
+        upOctave = upOctave || (noteStep == 0 && has72 && !has60);
+        plain = plain || (noteStep == 2 && has60);
+        restSilent = restSilent && !(noteStep == 1 && (has60 || has72));
+        longestNote = std::max(longestNote, noteStep);
+        longestVel = std::max(longestVel, velStep);
+    }
+    require(upOctave, "Seq step 1 did not transpose the held key up an octave");
+    require(plain, "Seq step 3 did not play the held key");
+    require(restSilent, "Seq rest step let a note through");
+    require(longestNote == 2 && longestVel == 3, "Seq lanes did not keep their own lengths");
+    patch.set("seqOn", 0);
+    patch.processBlock(block, midi);
+    require(patch.seqPlayhead[0].load() == -1, "Seq playhead did not stop when the seq was switched off");
+}
+
+// Renders a short SEQ demo: a trance patch, a held chord and three lanes of different lengths.
+void renderSeqDemo(const juce::String& destination)
+{
+    BlissProcessor patch;
+    patch.loadRomPatch(5, 0);
+    patch.set("bpm", 138);
+    patch.set("seqOn", 1);
+    patch.set("seqGate", .45f);
+    patch.set("seqLenNote", 16);
+    patch.set("seqLenVel", 12);
+    patch.set("seqLenMod", 10);
+    constexpr std::array<int, 16> notes {0, 0, 12, 0, 7, 0, 12, 0, 0, 5, 12, 0, 7, 0, 12, 3};
+    constexpr std::array<int, 16> rests {1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1};
+    for (int s = 0; s < 16; ++s)
+    {
+        patch.set(BlissProcessor::seqId("Note", s + 1), static_cast<float>(notes[static_cast<std::size_t>(s)]));
+        patch.set(BlissProcessor::seqId("Step", s + 1), static_cast<float>(rests[static_cast<std::size_t>(s)]));
+        patch.set(BlissProcessor::seqId("Vel", s + 1), s % 3 == 0 ? 1.0f : .55f);
+        patch.set(BlissProcessor::seqId("Mod", s + 1), std::sin(static_cast<float>(s) * .63f));
+    }
+    patch.set("seqModDepth", .6f);
+    patch.prepareToPlay(rate, blockSize);
+    const int total = static_cast<int>(rate * 14.0);
+    juce::AudioBuffer<float> out(2, total), block(2, blockSize);
+    juce::MidiBuffer midi;
+    const int change = static_cast<int>(rate * 7.0), stop = static_cast<int>(rate * 13.0);
+    for (int offset = 0; offset + blockSize <= total; offset += blockSize)
+    {
+        midi.clear();
+        if (offset == 0)
+            for (int key : {57, 60, 64})
+                midi.addEvent(juce::MidiMessage::noteOn(1, key, .9f), 0);
+        if (offset <= change && change < offset + blockSize)
+        {
+            for (int key : {57, 60, 64})
+                midi.addEvent(juce::MidiMessage::noteOff(1, key), change - offset);
+            for (int key : {53, 57, 60})
+                midi.addEvent(juce::MidiMessage::noteOn(1, key, .9f), change - offset);
+        }
+        if (offset <= stop && stop < offset + blockSize)
+            for (int key : {53, 57, 60})
+                midi.addEvent(juce::MidiMessage::noteOff(1, key), stop - offset);
+        patch.processBlock(block, midi);
+        for (int c = 0; c < 2; ++c)
+            out.copyFrom(c, offset, block, c, 0, blockSize);
+    }
+    const auto path = juce::File::getCurrentWorkingDirectory().getChildFile(destination);
+    require(!path.existsAsFile(), "Seq demo path already exists");
+    std::unique_ptr<juce::OutputStream> stream = path.createOutputStream();
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions().withSampleRate(rate).withNumChannels(2).withBitsPerSample(24));
+    require(writer && writer->writeFromAudioSampleBuffer(out, 0, out.getNumSamples()), "Seq demo render failed");
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -695,6 +879,45 @@ int main(int argc, char** argv)
                     if (stream) { stream->setPosition(0); stream->truncate(); }
                     juce::PNGImageFormat png;
                     require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write the popover snapshot");
+                }
+                // COMBI page: switch it on, wake part 2, browse its patch and drag its zone.
+                click(345 + 3 * 23 + 10, 27);
+                require(pages->page() == DeviceEditor::Page::combi, "The COMBI button did not open the combi page");
+                click(118, 87);
+                require(preview.get("combiOn") == 1.0f, "Clicking ON did not switch the combi on");
+                click(37, 246);
+                require(preview.get(BlissProcessor::partId(2, "On")) == 1.0f, "Clicking part 2 ON did not wake it");
+                click(280, 238);
+                require(static_cast<int>(preview.get(BlissProcessor::partId(2, "Patch"))) == 201, "The part 2 arrow did not browse");
+                drag(375, 250, 375, 194);
+                require(preview.get(BlissProcessor::partId(2, "KeyLo")) > 40.0f, "Dragging KEY LO did not move the zone");
+                drag(352 + 52 + 23, 191, 352 + 52 + 23, 216);
+                require(preview.get(BlissProcessor::partId(1, "KeyHi")) < 100.0f, "Dragging part 1 KEY HI did not move the zone");
+                click(37, 305);
+                {
+                    auto stream = folderFor().getChildFile("dvd.bliss-device-combi.png").createOutputStream();
+                    if (stream) { stream->setPosition(0); stream->truncate(); }
+                    juce::PNGImageFormat png;
+                    require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write the combi snapshot");
+                }
+                // SEQ page: switch it on, rest step 2, transpose step 1 and shorten the velocity lane.
+                click(345 + 4 * 23 + 10, 27);
+                require(pages->page() == DeviceEditor::Page::seq, "The SEQ button did not open the seq page");
+                click(92, 87);
+                require(preview.get("seqOn") == 1.0f, "Clicking ON did not switch the seq on");
+                click(70 + 34.5f + 15, 152);
+                require(preview.get(BlissProcessor::seqId("Step", 2)) == 0.0f, "Clicking step 2 did not make it a rest");
+                drag(85, 185, 85, 150);
+                require(preview.get(BlissProcessor::seqId("Note", 1)) > 0.0f, "Dragging the step 1 bar did not transpose it");
+                drag(40, 270, 40, 290);
+                require(preview.get("seqLenVel") < 16.0f, "Dragging LEN did not shorten the velocity lane");
+                drag(70 + 34.5f * 3 + 15, 280, 70 + 34.5f * 3 + 15, 300);
+                drag(70 + 34.5f * 5 + 15, 350, 70 + 34.5f * 5 + 15, 330);
+                {
+                    auto stream = folderFor().getChildFile("dvd.bliss-device-seq.png").createOutputStream();
+                    if (stream) { stream->setPosition(0); stream->truncate(); }
+                    juce::PNGImageFormat png;
+                    require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write the seq snapshot");
                 }
                 pages->showPage(DeviceEditor::Page::lab);
                 require(pages->getWidth() > 1000, "LAB did not open the classic editor");
@@ -822,6 +1045,10 @@ int main(int argc, char** argv)
         testRomAgeEra();
         testEngines();
         testFxRack();
+        testCombi();
+        testSeq();
+        if (argc > 2 && juce::String(argv[1]) == "--seq-demo")
+            renderSeqDemo(juce::String::fromUTF8(argv[2]));
         const bool bankDemo = argc > 2 && juce::String(argv[1]) == "--rack-demo";
         const bool sweepDemo = argc > 2 && juce::String(argv[1]) == "--sweep-demo";
         renderBank(6, 18, bankDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
@@ -846,7 +1073,7 @@ int main(int argc, char** argv)
             demonstration.applyGainRamp(demonstration.getNumSamples() - 24000, 24000, 1.0f, 0.0f);
             require(writer && writer->writeFromAudioSampleBuffer(demonstration, 0, demonstration.getNumSamples()), "Demo render failed");
         }
-        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA, rom, voice engines and FX rack passed. Peak block RMS " << loudest << '\n';
+        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA, rom, voice engines, FX rack, combi and seq passed. Peak block RMS " << loudest << '\n';
     }
     catch (const std::exception& e)
     {

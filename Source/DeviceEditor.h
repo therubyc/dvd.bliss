@@ -19,7 +19,7 @@ public:
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseExit(const juce::MouseEvent&) override;
 
-    enum class Page { voice, mod, fx, chord, lab };
+    enum class Page { voice, mod, fx, chord, combi, seq, lab };
     void showPage(Page);
     Page page() const { return current; }
     juce::Image snapshot();
@@ -49,6 +49,10 @@ private:
     void modPage();
     void fxPage();
     void chordPage();
+    void combiPage();
+    void seqPage();
+    bool valueBox(float x, float y, float w, const juce::String& param, const juce::String& label,
+                  const juce::String& text, const juce::String& help, bool lit);
     void popover();
     void engineGlass(int type, float x, float y, float w, float h, const std::array<float, 4>& v, int hot);
     void filterGlass(float x, float y, float w, float h, int hot);

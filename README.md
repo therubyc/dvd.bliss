@@ -1,4 +1,26 @@
-# dvd.bliss 0.12.0
+# dvd.bliss 0.14.0
+
+## SEQ (neu in 0.14)
+
+Ein Step-Sequencer mit drei Spuren, die gehaltene Tasten spielen. Jede Spur hat ihre eigene Länge (1-16 Steps), dadurch laufen sie gegeneinander (Polymeter).
+
+- NOTE: Step an oder Pause, Transpose -12..+12 pro Step.
+- VEL: Velocity pro Step für Akzente.
+- MOD: Wert pro Step, bewegt CUTOFF, RES, DRIVE, LEVEL oder PAN (MOD TO + DEPTH).
+- RATE 1/32 bis 1/4, GATE für die Notenlänge. Läuft zum Host-Tempo, sonst zum BPM des Plugins.
+- Gilt für die ganze Combi. Spuren werden mit dem Patch gespeichert.
+
+
+## COMBI (neu in 0.13)
+
+Bis zu vier Patches spielen zusammen, wie bei einer Workstation-Combi.
+
+- Part 1 ist der Patch, den du gerade bearbeitest. Parts 2-4 spielen je einen ROM-Patch (Bank + Nummer).
+- Jeder Part hat LEVEL, KEY LO/HI (Split), VEL LO/HI (Velocity-Switch) und TRANS (+-24 Halbtöne).
+- Die COMBI-Seite zeigt alle Zonen über der ganzen Tastatur. Werte-Boxen hoch oder runter ziehen, Doppelklick setzt zurück.
+- Combi-Einstellungen werden mit dem Patch gespeichert. Bank 3 COMBI ist neu gebrannt: Layer (Pad/Strings), Bass-Split, Velocity-Glocken über Pad-Teppich, Layer plus Split.
+- FX-Rack, ERA und AGE gelten für die ganze Combi.
+
 
 ## Geräte-Oberfläche (neu in 0.12)
 

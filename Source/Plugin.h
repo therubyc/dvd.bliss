@@ -10,7 +10,7 @@
 #include <limits>
 #include <juce_audio_utils/juce_audio_utils.h>
 
-class BlissProcessor final : public juce::AudioProcessor
+class BlissProcessor final : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
     BlissProcessor();
@@ -86,6 +86,18 @@ public:
     static bool isGlobal(const juce::String& id);
     void resetToDefaults();
 
+    // COMBI: up to four parts. Part 1 is the edited patch, parts 2-4 play rom patches.
+    static juce::String partId(int part, const char* field);
+    // SEQ lanes: note (gate + transpose), velocity, mod. Playheads for the editor (-1 = stopped).
+    static juce::String seqId(const juce::String& field, int step);
+    std::array<std::atomic<int>, 3> seqPlayhead {};
+    // Rebuilds the sound of parts 2-4 from their rom patches. Called on the message thread.
+    void rebuildCombi();
+    int partActivity(int part, int card) const
+    {
+        return part <= 1 ? engine.cardActivity(card) : partEngines[static_cast<std::size_t>(part - 2)].cardActivity(card);
+    }
+
 private:
     struct Sample
     {
@@ -113,6 +125,22 @@ private:
         float sampleLevel, sparkleLevel, sparkleSpan;
         bool sparkleScatter;
         bliss::FxSettings rack;
+        struct Part
+        {
+            bool on = false;
+            float level = 1.0f;
+            int keyLo = 0, keyHi = 127, velLo = 1, velHi = 127, trans = 0;
+        };
+        bool seqOn = false;
+        double seqBeats = .25;
+        float seqGate = .55f, seqModDepth = 0.0f;
+        int seqModTarget = 0;
+        std::array<int, 3> seqLength {16, 16, 16};
+        std::array<bool, bliss::seqSteps> seqStep {};
+        std::array<int, bliss::seqSteps> seqNote {};
+        std::array<float, bliss::seqSteps> seqVel {}, seqMod {};
+        bool combi = false;
+        std::array<Part, bliss::combiParts> parts {};
     };
     struct Round
     {
@@ -141,6 +169,49 @@ private:
     double bChordAge = 1.0e6;
 
     bliss::Engine engine;
+    std::array<bliss::Engine, bliss::combiParts - 1> partEngines;
+    struct PartParams
+    {
+        std::atomic<float>* on = nullptr;
+        std::atomic<float>* patch = nullptr;
+        std::atomic<float>* level = nullptr;
+        std::atomic<float>* keyLo = nullptr;
+        std::atomic<float>* keyHi = nullptr;
+        std::atomic<float>* velLo = nullptr;
+        std::atomic<float>* velHi = nullptr;
+        std::atomic<float>* trans = nullptr;
+    };
+    std::array<PartParams, bliss::combiParts> partParams {};
+    std::atomic<float>* combiParam = nullptr;
+    // Part sounds: built on the message thread, picked up by the audio thread when it can take the lock.
+    juce::SpinLock partLock;
+    std::array<bliss::Controls, bliss::combiParts - 1> pendingPartControls {}, partControls {};
+    std::array<int, bliss::combiParts - 1> builtPartPatch {-1, -1, -1};
+    bool partControlsReady = false;
+    bool combiWasOn = false;
+    void playChord(const std::array<float, 128>& notes);
+    void updateSeq(const Block&);
+    struct SeqParams
+    {
+        std::array<std::atomic<float>*, bliss::seqSteps> step {}, note {}, vel {}, mod {};
+        std::array<std::atomic<float>*, 3> length {};
+        std::atomic<float>* on = nullptr;
+        std::atomic<float>* rate = nullptr;
+        std::atomic<float>* gate = nullptr;
+        std::atomic<float>* target = nullptr;
+        std::atomic<float>* depth = nullptr;
+    } seqParams;
+    long long seqTick = std::numeric_limits<long long>::min();
+    int seqNoteStep = 0, seqVelStep = 0, seqModStep = 0;
+    bool seqOpen = false;
+    float seqModLevel = 0.0f;
+    template <typename Read>
+    Block settingsWith(Read read) const;
+    bool liveCombi = false;
+    std::array<Block::Part, bliss::combiParts> liveParts {};
+    std::array<int, bliss::combiParts - 1> seenPartPatch {-1, -1, -1};
+    int partTail = 0;
+    void handleAsyncUpdate() override { rebuildCombi(); }
     bliss::Sparkle sparkle;
     bliss::EraStage eraStage;
     bliss::FxRack fxRack;

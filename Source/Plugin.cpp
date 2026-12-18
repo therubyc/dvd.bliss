@@ -4,6 +4,7 @@
 #include <BinaryData.h>
 #include "ResponsePatches.h"
 #include <cstring>
+#include <unordered_map>
 
 namespace
 {
@@ -337,6 +338,48 @@ BlissProcessor::State::ParameterLayout BlissProcessor::layout()
     rackAmount("fxFeedback", "Rack delay feedback", .35f);
     rackAmount("fxReverb", "Rack reverb mix", 0);
     rackAmount("fxSize", "Rack reverb size", .55f);
+    // COMBI: part 1 is the patch itself, parts 2-4 each play a rom patch inside their own key and velocity zone.
+    parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("combiOn", 11), "Combi", false));
+    for (int part = 1; part <= bliss::combiParts; ++part)
+    {
+        const auto p = juce::String(part);
+        if (part > 1)
+        {
+            parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(partId(part, "On"), 11), "Part " + p + " on", false));
+            parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(partId(part, "Patch"), 11), "Part " + p + " patch",
+                0, bliss::romBanks * bliss::romPatches - 1, part == 2 ? 200 : part == 3 ? 700 : 400));
+        }
+        parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(partId(part, "Level"), 11), "Part " + p + " level",
+            juce::NormalisableRange<float>(0, 1, .001f), part == 1 ? 1.0f : .7f));
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(partId(part, "KeyLo"), 11), "Part " + p + " key low", 0, 127, 0));
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(partId(part, "KeyHi"), 11), "Part " + p + " key high", 0, 127, 127));
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(partId(part, "VelLo"), 11), "Part " + p + " velocity low", 1, 127, 1));
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(partId(part, "VelHi"), 11), "Part " + p + " velocity high", 1, 127, 127));
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(partId(part, "Trans"), 11), "Part " + p + " transpose", -24, 24, 0));
+    }
+    // SEQ: three lanes of 16 steps, each lane with its own length (polymeter).
+    parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("seqOn", 12), "Seq", false));
+    parameters.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("seqRate", 12), "Seq rate",
+        juce::StringArray {"1/32", "1/16", "1/8", "1/4"}, 1));
+    parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("seqGate", 12), "Seq gate",
+        juce::NormalisableRange<float>(.05f, 1.0f, .001f), .55f));
+    parameters.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("seqModTarget", 12), "Seq mod target",
+        juce::StringArray {"Cutoff", "Resonance", "Drive", "Level", "Pan"}, 0));
+    parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("seqModDepth", 12), "Seq mod depth",
+        juce::NormalisableRange<float>(-1, 1, .001f), .5f));
+    for (const auto* lane : {"Note", "Vel", "Mod"})
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(seqId(juce::String("Len") + lane, 0), 12),
+            juce::String("Seq length ") + lane, 1, bliss::seqSteps, bliss::seqSteps));
+    for (int s = 1; s <= bliss::seqSteps; ++s)
+    {
+        const auto n = juce::String(s);
+        parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(seqId("Step", s), 12), "Seq step " + n, true));
+        parameters.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID(seqId("Note", s), 12), "Seq note " + n, -12, 12, 0));
+        parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(seqId("Vel", s), 12), "Seq velocity " + n,
+            juce::NormalisableRange<float>(0, 1, .001f), 1.0f));
+        parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(seqId("Mod", s), 12), "Seq mod " + n,
+            juce::NormalisableRange<float>(-1, 1, .001f), 0.0f));
+    }
     return parameters;
 }
 
@@ -376,8 +419,41 @@ BlissProcessor::BlissProcessor()
     engineParam = state.getRawParameterValue("engine");
     for (int i = 0; i < 4; ++i)
         engineKnobParams[static_cast<std::size_t>(i)] = state.getRawParameterValue("engine" + juce::String(i + 1));
+    combiParam = state.getRawParameterValue("combiOn");
+    for (int part = 1; part <= bliss::combiParts; ++part)
+    {
+        auto& slot = partParams[static_cast<std::size_t>(part - 1)];
+        slot.on = part > 1 ? state.getRawParameterValue(partId(part, "On")) : nullptr;
+        slot.patch = part > 1 ? state.getRawParameterValue(partId(part, "Patch")) : nullptr;
+        slot.level = state.getRawParameterValue(partId(part, "Level"));
+        slot.keyLo = state.getRawParameterValue(partId(part, "KeyLo"));
+        slot.keyHi = state.getRawParameterValue(partId(part, "KeyHi"));
+        slot.velLo = state.getRawParameterValue(partId(part, "VelLo"));
+        slot.velHi = state.getRawParameterValue(partId(part, "VelHi"));
+        slot.trans = state.getRawParameterValue(partId(part, "Trans"));
+    }
+    for (int s = 0; s < bliss::seqSteps; ++s)
+    {
+        const auto i = static_cast<std::size_t>(s);
+        seqParams.step[i] = state.getRawParameterValue(seqId("Step", s + 1));
+        seqParams.note[i] = state.getRawParameterValue(seqId("Note", s + 1));
+        seqParams.vel[i] = state.getRawParameterValue(seqId("Vel", s + 1));
+        seqParams.mod[i] = state.getRawParameterValue(seqId("Mod", s + 1));
+    }
+    seqParams.length = {state.getRawParameterValue("seqLenNote"), state.getRawParameterValue("seqLenVel"), state.getRawParameterValue("seqLenMod")};
+    for (auto& head : seqPlayhead)
+        head.store(-1);
+    seqParams.on = state.getRawParameterValue("seqOn");
+    seqParams.rate = state.getRawParameterValue("seqRate");
+    seqParams.gate = state.getRawParameterValue("seqGate");
+    seqParams.target = state.getRawParameterValue("seqModTarget");
+    seqParams.depth = state.getRawParameterValue("seqModDepth");
     loadPreset(presetNames().size() - 1);
+    rebuildCombi();
 }
+
+juce::String BlissProcessor::partId(int part, const char* field) { return "part" + juce::String(part) + field; }
+juce::String BlissProcessor::seqId(const juce::String& field, int step) { return "seq" + field + (step > 0 ? juce::String(step) : juce::String()); }
 
 float BlissProcessor::get(const juce::String& id) const { return state.getRawParameterValue(id)->load(); }
 
@@ -646,21 +722,22 @@ void BlissProcessor::loadPreset(int index)
     }
 }
 
-BlissProcessor::Block BlissProcessor::settings() const
+template <typename Read>
+BlissProcessor::Block BlissProcessor::settingsWith(Read read) const
 {
     Block b {};
-    auto value = [this](Param p) { return params[p]->load(std::memory_order_relaxed); };
+    auto value = [&](Param p) { return read(params[p]); };
     auto& c = b.c;
     c = {value(pulse), value(drive), value(drift), value(texture), value(cutoff), value(top),
          value(res), value(sweep), value(speed), value(curve), value(motion), value(attack),
          value(release), value(readLevel), value(follow), value(decay), value(depth),
          static_cast<int>(value(filter)), static_cast<int>(value(motionType)), static_cast<int>(value(sweepSource))};
     c.ampDecay = value(ampDecay);
-    c.age = ageParam->load(std::memory_order_relaxed);
-    c.era = static_cast<int>(eraParam->load(std::memory_order_relaxed));
-    c.engine = static_cast<int>(engineParam->load(std::memory_order_relaxed));
+    c.age = read(ageParam);
+    c.era = static_cast<int>(read(eraParam));
+    c.engine = static_cast<int>(read(engineParam));
     for (std::size_t i = 0; i < c.engineKnobs.size(); ++i)
-        c.engineKnobs[i] = engineKnobParams[i]->load(std::memory_order_relaxed);
+        c.engineKnobs[i] = read(engineKnobParams[i]);
     c.ampSustain = value(ampSustain);
     c.rack = value(rack) > 0.5f;
     c.wavePair = static_cast<int>(value(pair));
@@ -688,7 +765,7 @@ BlissProcessor::Block BlissProcessor::settings() const
         lane.duration = value(time) * .001;
         lane.freeRate = value(hz);
         for (std::size_t i = 0; i < lane.points.size(); ++i)
-            lane.points[i] = pointParameters[i]->load(std::memory_order_relaxed);
+            lane.points[i] = read(pointParameters[i]);
     };
     b.drawDepth = value(drawDepth);
     if (c.drawSweep)
@@ -718,12 +795,12 @@ BlissProcessor::Block BlissProcessor::settings() const
         matrix.release = value(modRelease);
         matrix.trackingInput = static_cast<bliss::TrackingInput>(static_cast<int>(value(modTrack)));
         for (std::size_t i = 0; i < matrix.tracking.size(); ++i)
-            matrix.tracking[i] = trackParams[i]->load(std::memory_order_relaxed);
+            matrix.tracking[i] = read(trackParams[i]);
         for (std::size_t i = 0; i < matrix.routes.size(); ++i)
         {
-            const auto read = [&](std::size_t field) { return modParams[i][field]->load(std::memory_order_relaxed); };
-            matrix.routes[i] = {static_cast<bliss::ModSource>(static_cast<int>(read(0))),
-                                static_cast<bliss::ModTarget>(static_cast<int>(read(1))), read(2)};
+            const auto field = [&](std::size_t n) { return read(modParams[i][n]); };
+            matrix.routes[i] = {static_cast<bliss::ModSource>(static_cast<int>(field(0))),
+                                static_cast<bliss::ModTarget>(static_cast<int>(field(1))), field(2)};
             matrix.active = matrix.active || matrix.routes[i].active();
         }
     }
@@ -732,7 +809,7 @@ BlissProcessor::Block BlissProcessor::settings() const
     b.sampleMode = static_cast<int>(value(sampleMode));
     b.beatsPerSlot = std::exp2(value(slotLength));
     b.bpm = value(bpm);
-    const auto raw = [this](const char* id) { return state.getRawParameterValue(id)->load(std::memory_order_relaxed); };
+    const auto raw = [&](const char* id) { return read(state.getRawParameterValue(id)); };
     b.rack.drive = raw("fxDrive");
     b.rack.ensemble = raw("fxEnsemble");
     b.rack.delayMix = raw("fxDelay");
@@ -750,12 +827,44 @@ BlissProcessor::Block BlissProcessor::settings() const
     b.slice = static_cast<int>(value(slice));
     for (std::size_t i = 0; i < 4; ++i)
     {
-        b.pattern[i] = static_cast<int>(letters[i]->load(std::memory_order_relaxed));
-        b.slotSweep[i] = amounts[i]->load(std::memory_order_relaxed);
+        b.pattern[i] = static_cast<int>(read(letters[i]));
+        b.slotSweep[i] = read(amounts[i]);
         for (std::size_t j = 0; j < 5; ++j)
-            b.chords[i][j] = static_cast<int>(intervals[i][j]->load(std::memory_order_relaxed));
+            b.chords[i][j] = static_cast<int>(read(intervals[i][j]));
+    }
+    b.seqOn = read(seqParams.on) > .5f;
+    b.seqBeats = std::array<double, 4> {.125, .25, .5, 1.0}[static_cast<std::size_t>(juce::jlimit(0, 3, static_cast<int>(read(seqParams.rate))))];
+    b.seqGate = read(seqParams.gate);
+    b.seqModTarget = static_cast<int>(read(seqParams.target));
+    b.seqModDepth = read(seqParams.depth);
+    for (std::size_t l = 0; l < 3; ++l)
+        b.seqLength[l] = juce::jlimit(1, bliss::seqSteps, static_cast<int>(read(seqParams.length[l])));
+    for (std::size_t s = 0; s < static_cast<std::size_t>(bliss::seqSteps); ++s)
+    {
+        b.seqStep[s] = read(seqParams.step[s]) > .5f;
+        b.seqNote[s] = static_cast<int>(read(seqParams.note[s]));
+        b.seqVel[s] = read(seqParams.vel[s]);
+        b.seqMod[s] = read(seqParams.mod[s]);
+    }
+    b.combi = read(combiParam) > .5f;
+    for (std::size_t k = 0; k < b.parts.size(); ++k)
+    {
+        const auto& slot = partParams[k];
+        auto& part = b.parts[k];
+        part.on = k == 0 || read(slot.on) > .5f;
+        part.level = read(slot.level);
+        part.keyLo = static_cast<int>(read(slot.keyLo));
+        part.keyHi = static_cast<int>(read(slot.keyHi));
+        part.velLo = static_cast<int>(read(slot.velLo));
+        part.velHi = static_cast<int>(read(slot.velHi));
+        part.trans = static_cast<int>(read(slot.trans));
     }
     return b;
+}
+
+BlissProcessor::Block BlissProcessor::settings() const
+{
+    return settingsWith([](const std::atomic<float>* p) { return p->load(std::memory_order_relaxed); });
 }
 
 bool BlissProcessor::isBusesLayoutSupported(const BusesLayout& buses) const
@@ -767,11 +876,18 @@ void BlissProcessor::prepareToPlay(double sampleRate, int)
 {
     rate = sampleRate;
     engine.prepare(static_cast<float>(rate));
+    for (std::size_t k = 0; k < partEngines.size(); ++k)
+    {
+        partEngines[k].prepare(static_cast<float>(rate));
+        partEngines[k].seedCards(0x5eed1993u + 7919u * static_cast<std::uint32_t>(k + 1));
+    }
+    partTail = 0;
     stabPads.prepare(rate);
     sparkle.prepare(static_cast<float>(rate));
     eraStage.prepare(rate);
     fxRack.prepare(rate);
     arpTick = std::numeric_limits<long long>::min();
+    seqTick = std::numeric_limits<long long>::min();
     arpStep = 0;
     arpOpened = false;
     reservedPadNotes = 0;
@@ -943,8 +1059,115 @@ void BlissProcessor::updateNotes(const Block& b)
             reference[0] = output;
         }
     }
+    if (b.seqOn)
+    {
+        // SEQ: the note lane gates and transposes what would sound, the velocity lane scales it.
+        std::array<float, 128> stepped {};
+        if (seqOpen)
+        {
+            const int shift = b.seqNote[static_cast<std::size_t>(seqNoteStep)];
+            const float accent = std::max(.05f, b.seqVel[static_cast<std::size_t>(seqVelStep)]);
+            for (int note = 0; note < 128; ++note)
+                if (const float v = notes[static_cast<std::size_t>(note)]; v > 0.0f && note + shift >= 0 && note + shift < 128)
+                    stepped[static_cast<std::size_t>(note + shift)] = v * accent;
+        }
+        notes = stepped;
+    }
     engine.setReference(reference);
-    engine.chord(notes);
+    playChord(notes);
+}
+
+void BlissProcessor::updateSeq(const Block& b)
+{
+    if (root < 0)
+        return;
+    const double position = localBeat / b.seqBeats;
+    const auto tick = static_cast<long long>(std::floor(position + 1.0e-8));
+    const auto wrap = [tick](int length) { return static_cast<int>(((tick % length) + length) % length); };
+    const int noteStep = wrap(b.seqLength[0]);
+    const bool opened = b.seqStep[static_cast<std::size_t>(noteStep)] && position - static_cast<double>(tick) < b.seqGate;
+    if (tick != seqTick)
+    {
+        seqTick = tick;
+        seqNoteStep = noteStep;
+        seqVelStep = wrap(b.seqLength[1]);
+        seqModStep = wrap(b.seqLength[2]);
+        seqPlayhead[0].store(seqNoteStep, std::memory_order_relaxed);
+        seqPlayhead[1].store(seqVelStep, std::memory_order_relaxed);
+        seqPlayhead[2].store(seqModStep, std::memory_order_relaxed);
+        seqOpen = opened;
+        if (opened)
+            playChord({});
+        updateNotes(b);
+    }
+    else if (seqOpen != opened)
+    {
+        seqOpen = opened;
+        updateNotes(b);
+    }
+}
+
+void BlissProcessor::playChord(const std::array<float, 128>& notes)
+{
+    if (!liveCombi)
+    {
+        engine.chord(notes);
+        if (combiWasOn)
+            for (auto& part : partEngines)
+                part.chord({});
+        combiWasOn = false;
+        return;
+    }
+    combiWasOn = true;
+    for (std::size_t k = 0; k < liveParts.size(); ++k)
+    {
+        const auto& part = liveParts[k];
+        std::array<float, 128> zone {};
+        if (part.on && part.level > 0.0f)
+            for (int note = part.keyLo; note <= part.keyHi && note < 128; ++note)
+            {
+                const float velocity = notes[static_cast<std::size_t>(std::max(note, 0))];
+                const int midiVelocity = juce::jlimit(1, 127, juce::roundToInt(velocity * 127.0f));
+                const int target = note + part.trans;
+                if (note < 0 || velocity <= 0.0f || midiVelocity < part.velLo || midiVelocity > part.velHi || target < 0 || target > 127)
+                    continue;
+                auto& slot = zone[static_cast<std::size_t>(target)];
+                slot = std::max(slot, velocity);
+            }
+        (k == 0 ? engine : partEngines[k - 1]).chord(zone);
+    }
+}
+
+void BlissProcessor::rebuildCombi()
+{
+    std::array<bliss::Controls, bliss::combiParts - 1> built {};
+    std::array<int, bliss::combiParts - 1> patches {};
+    std::unordered_map<const std::atomic<float>*, float> defaults;
+    for (auto* parameter : getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter))
+            if (!isGlobal(ranged->getParameterID()))
+                defaults[state.getRawParameterValue(ranged->getParameterID())] = ranged->convertFrom0to1(ranged->getDefaultValue());
+    for (std::size_t k = 0; k < built.size(); ++k)
+    {
+        const int index = juce::jlimit(0, bliss::romBanks * bliss::romPatches - 1,
+                                       static_cast<int>(partParams[k + 1].patch->load(std::memory_order_relaxed)));
+        patches[k] = index;
+        auto values = defaults;
+        for (const auto& [id, norm] : rom().at(index / bliss::romPatches, index % bliss::romPatches).values)
+            if (auto* ranged = state.getParameter(id); ranged != nullptr && !isGlobal(id))
+                values[state.getRawParameterValue(id)] = ranged->convertFrom0to1(norm);
+        built[k] = settingsWith([&values](const std::atomic<float>* p)
+        {
+            const auto found = values.find(p);
+            return found != values.end() ? found->second : p->load(std::memory_order_relaxed);
+        }).c;
+        built[k].drawSweep = false;
+        built[k].stabGate = 0.0f;
+    }
+    const juce::SpinLock::ScopedLockType lock(partLock);
+    pendingPartControls = built;
+    builtPartPatch = patches;
+    partControlsReady = true;
 }
 
 void BlissProcessor::updateArp(const Block& b)
@@ -962,7 +1185,7 @@ void BlissProcessor::updateArp(const Block& b)
         arpOpened = opened;
         if (opened)
         {
-            engine.chord({});
+            playChord({});
             stabAge = noteAge = 0.0;
             if (padAudioAccess)
                 stabPads.onset();
@@ -981,16 +1204,22 @@ void BlissProcessor::midi(const juce::MidiMessage& message, const Block& b)
     if (message.isController() && message.getControllerNumber() == 1)
     {
         engine.setWheel(static_cast<float>(message.getControllerValue()) / 127.0f);
+        for (auto& part : partEngines)
+            part.setWheel(static_cast<float>(message.getControllerValue()) / 127.0f);
         return;
     }
     if (message.isChannelPressure())
     {
         engine.setPressure(static_cast<float>(message.getChannelPressureValue()) / 127.0f);
+        for (auto& part : partEngines)
+            part.setPressure(static_cast<float>(message.getChannelPressureValue()) / 127.0f);
         return;
     }
     if (message.isAftertouch())
     {
         engine.setPressure(message.getNoteNumber(), static_cast<float>(message.getAfterTouchValue()) / 127.0f);
+        for (auto& part : partEngines)
+            part.setPressure(message.getNoteNumber(), static_cast<float>(message.getAfterTouchValue()) / 127.0f);
         return;
     }
     const int oldRoot = root;
@@ -1024,6 +1253,7 @@ void BlissProcessor::midi(const juce::MidiMessage& message, const Block& b)
         if (oldRoot < 0)
         {
             arpTick = std::numeric_limits<long long>::min();
+            seqTick = std::numeric_limits<long long>::min();
             arpStep = 0;
             arpOpened = false;
         }
@@ -1081,7 +1311,7 @@ void BlissProcessor::midi(const juce::MidiMessage& message, const Block& b)
     if (b.mode == 2 && message.isNoteOn())
     {
         if (b.stabs)
-            engine.chord({});
+            playChord({});
         advance(noteStep, b);
     }
     else if (b.mode == 1 && message.isNoteOn() && oldRoot < 0 && !hostClock)
@@ -1111,7 +1341,7 @@ void BlissProcessor::advance(int next, const Block& b)
     selectedStep = next;
     if (b.stabs && b.playMode < bliss::PlayMode::up)
     {
-        engine.chord({});
+        playChord({});
         if (root >= 0 && padAudioAccess)
             stabPads.onset();
     }
@@ -1232,6 +1462,33 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     if (count == 0)
         return;
     applyPending();
+    {
+        const juce::SpinLock::ScopedTryLockType partAccess(partLock);
+        if (partAccess.isLocked() && partControlsReady)
+        {
+            partControls = pendingPartControls;
+            partControlsReady = false;
+        }
+    }
+    for (std::size_t k = 0; k < seenPartPatch.size(); ++k)
+    {
+        const int index = static_cast<int>(partParams[k + 1].patch->load(std::memory_order_relaxed));
+        if (index != seenPartPatch[k])
+        {
+            if (seenPartPatch[k] >= 0)
+                triggerAsyncUpdate();
+            seenPartPatch[k] = index;
+        }
+    }
+    for (auto& partSound : partControls)
+    {
+        partSound.era = b.c.era;
+        partSound.age = b.c.age;
+    }
+    if (liveCombi && !b.combi)
+        partTail = static_cast<int>(rate * 4.0);
+    liveCombi = b.combi;
+    liveParts = b.parts;
     const juce::SpinLock::ScopedTryLockType padLock(stabPads.lock);
     padAudioAccess = padLock.isLocked();
     if (padAudioAccess)
@@ -1264,6 +1521,7 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     {
         resetCapture();
         arpTick = std::numeric_limits<long long>::min();
+        seqTick = std::numeric_limits<long long>::min();
         arpStep = 0;
         arpOpened = false;
         captureCycle = -1;
@@ -1293,6 +1551,7 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     {
         previousPlayMode = play;
         arpTick = std::numeric_limits<long long>::min();
+        seqTick = std::numeric_limits<long long>::min();
         arpStep = 0;
         arpOpened = false;
         arpeggiatedNote.store(-1, std::memory_order_relaxed);
@@ -1306,6 +1565,10 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     float lastSweepPhase = 0.0f, lastSweepValue = 0.0f, lastDriftPhase = 0.0f;
     auto controls = b.c;
     const float driftSlew = 1.0f / (1.0f + static_cast<float>(rate) * .008f);
+    const float seqSlew = 1.0f / (1.0f + static_cast<float>(rate) * .003f);
+    if (!b.seqOn)
+        for (auto& head : seqPlayhead)
+            head.store(-1, std::memory_order_relaxed);
     if (readRequested.exchange(false))
         readStatus = engine.read() ? 1 : -1;
     for (int i = 0; i < count; ++i)
@@ -1339,6 +1602,8 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             advance(next, b);
         if (b.playMode >= bliss::PlayMode::up)
             updateArp(b);
+        if (b.seqOn)
+            updateSeq(b);
         if (b.c.stabGate <= 0.0f && b.mode != 0 && b.stabs && !stabCut
             && ((b.mode == 1 && roundIndex > 0.47) || (b.mode == 2 && noteAge > 0.35)))
         {
@@ -1375,8 +1640,47 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         controls.combSemitones = b.driftPitch * driftOutput;
         controls.feedback = std::clamp(b.c.feedback + b.driftFeedback * driftOutput, 0.0f, 1.0f);
         controls.circuitMix = std::clamp(b.c.circuitMix + b.driftMix * driftOutput, 0.0f, 1.0f);
-        auto dry = eraStage.process(engine.render(controls, sweepTarget, static_cast<float>(localBeat - std::floor(localBeat))),
-                                    controls.era);
+        const float beatFraction = static_cast<float>(localBeat - std::floor(localBeat));
+        float seqLevel = 1.0f, seqPan = 0.0f;
+        if (b.seqOn)
+        {
+            seqModLevel += seqSlew * (b.seqMod[static_cast<std::size_t>(seqModStep)] - seqModLevel);
+            const float amount = seqModLevel * b.seqModDepth;
+            switch (b.seqModTarget)
+            {
+                case 0:
+                    controls.cutoff = b.c.cutoff * std::exp2(amount * 3.0f);
+                    controls.top = b.c.top * std::exp2(amount * 3.0f);
+                    break;
+                case 1: controls.resonance = std::clamp(b.c.resonance + amount * .5f, 0.0f, .97f); break;
+                case 2: controls.drive = std::clamp(b.c.drive + amount * .6f, 0.0f, 1.0f); break;
+                case 3: seqLevel = std::clamp(1.0f + amount, 0.0f, 2.0f); break;
+                default: seqPan = std::clamp(amount, -1.0f, 1.0f); break;
+            }
+        }
+        auto voice = engine.render(controls, sweepTarget, beatFraction);
+        if (liveCombi || partTail > 0)
+        {
+            const float mainLevel = liveCombi ? liveParts[0].level : 1.0f;
+            voice[0] *= mainLevel;
+            voice[1] *= mainLevel;
+            for (std::size_t k = 0; k < partEngines.size(); ++k)
+            {
+                auto& partSound = partControls[k];
+                const auto layer = partEngines[k].render(partSound, partSound.sweep, beatFraction);
+                const float level = liveParts[k + 1].level;
+                voice[0] += layer[0] * level;
+                voice[1] += layer[1] * level;
+            }
+            if (!liveCombi)
+                --partTail;
+        }
+        if (b.seqOn)
+        {
+            voice[0] *= seqLevel * std::min(1.0f, 1.0f - seqPan);
+            voice[1] *= seqLevel * std::min(1.0f, 1.0f + seqPan);
+        }
+        auto dry = eraStage.process(voice, controls.era);
         const auto fromTape = playback(b);
         if (sample.audio.getNumSamples() > 1 && (b.sampleMode == 1 || b.sampleMode == 2))
         {
@@ -1621,6 +1925,7 @@ void BlissProcessor::setStateInformation(const void* data, int bytes)
         }
     }
     state.replaceState(restored);
+    rebuildCombi();
     submit(std::move(received));
     stabPads.restore(std::move(restoredPads));
 }
@@ -1694,6 +1999,7 @@ bool BlissProcessor::loadRomPatch(int bank, int number)
     }
     state.state.setProperty("romBank", bank, nullptr);
     state.state.setProperty("romNumber", number, nullptr);
+    rebuildCombi();
     return true;
 }
 
@@ -1704,7 +2010,9 @@ bool BlissProcessor::burn(int number, const juce::String& name)
     rom().banks[bliss::userBank].patches[static_cast<std::size_t>(number)] = capture(name);
     state.state.setProperty("romBank", bliss::userBank, nullptr);
     state.state.setProperty("romNumber", number, nullptr);
-    return rom().saveUser();
+    const bool saved = rom().saveUser();
+    rebuildCombi();
+    return saved;
 }
 
 int BlissProcessor::romBank() const { return juce::jlimit(0, bliss::romBanks - 1, static_cast<int>(state.state.getProperty("romBank", 9))); }
