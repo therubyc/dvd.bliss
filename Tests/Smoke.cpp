@@ -1,4 +1,4 @@
-#include "../Source/Plugin.h"
+#include "../Source/DeviceEditor.h"
 #include <iostream>
 
 namespace
@@ -627,8 +627,82 @@ int main(int argc, char** argv)
         if (argc == 3 && juce::String(argv[1]) == "--ui-preview")
         {
             BlissProcessor preview;
-            std::unique_ptr<juce::AudioProcessorEditor> editor(preview.createEditor());
-            require(editor != nullptr, "Could not open the synth editor");
+            const auto folderFor = [&] { return juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[2])); };
+            {
+                // The device editor: every page renders and is written as a png.
+                preview.loadRomPatch(0, 0);
+                std::unique_ptr<juce::AudioProcessorEditor> device(preview.createEditor());
+                auto* pages = dynamic_cast<DeviceEditor*>(device.get());
+                require(pages != nullptr, "The plugin does not open the device editor");
+                const std::array<std::pair<DeviceEditor::Page, const char*>, 4> shots {{
+                    {DeviceEditor::Page::voice, "dvd.bliss-device-voice.png"}, {DeviceEditor::Page::mod, "dvd.bliss-device-mod.png"},
+                    {DeviceEditor::Page::fx, "dvd.bliss-device-fx.png"}, {DeviceEditor::Page::chord, "dvd.bliss-device-chord.png"}}};
+                for (const auto& [page, name] : shots)
+                {
+                    pages->showPage(page);
+                    auto stream = folderFor().getChildFile(name).createOutputStream();
+                    if (stream) { stream->setPosition(0); stream->truncate(); }
+                    juce::PNGImageFormat png;
+                    require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write a device snapshot");
+                }
+                // Drive the device with the mouse like a person would.
+                pages->showPage(DeviceEditor::Page::voice);
+                auto source = juce::Desktop::getInstance().getMainMouseSource();
+                const auto event = [&](juce::Point<float> at, juce::Point<float> down, bool dragged, int clicks = 1)
+                {
+                    const auto now = juce::Time::getCurrentTime();
+                    return juce::MouseEvent(source, at, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                            pages, pages, now, down, now, clicks, dragged);
+                };
+                const auto canvasPoint = [&](float x, float y) { return juce::Point<float>(x * pages->getWidth() / 640.0f, y * pages->getHeight() / 410.0f); };
+                const auto click = [&](float x, float y)
+                {
+                    const auto at = canvasPoint(x, y);
+                    pages->snapshot();
+                    pages->mouseMove(event(at, at, false));
+                    pages->mouseDown(event(at, at, false));
+                    pages->mouseUp(event(at, at, false));
+                    pages->snapshot();
+                };
+                const auto drag = [&](float x0, float y0, float x1, float y1)
+                {
+                    const auto from = canvasPoint(x0, y0), to = canvasPoint(x1, y1);
+                    pages->snapshot();
+                    pages->mouseDown(event(from, from, false));
+                    for (int i = 1; i <= 8; ++i)
+                        pages->mouseDrag(event(from + (to - from) * (static_cast<float>(i) / 8.0f), from, true));
+                    pages->mouseUp(event(to, from, true));
+                    pages->snapshot();
+                };
+                const float cutoff = preview.get("cutoff");
+                drag(183, 286, 183, 250);
+                require(preview.get("cutoff") > cutoff * 1.5f, "Dragging the cutoff knob up did not open the filter");
+                click(380.0f - 12 - 4 * 36 + 10, 86);
+                require(preview.get("engine") == 1.0f, "Clicking SUPER did not switch the engine");
+                click(10 + 2 * 62.2f + 20, 56);
+                require(preview.romBank() == 2 && preview.romNumber() == 0, "Clicking bank 2 did not load its first patch");
+                click(264, 18);
+                require(preview.romNumber() == 1, "The next arrow did not browse");
+                click(300, 25);
+                require(preview.get("era") == 1.0f, "Clicking 91 did not set the era");
+                drag(78 + 22 + 11, 334 + 42 + 5, 183, 286);
+                bool routed = false;
+                for (int i = 0; i < bliss::modRoutes; ++i)
+                    routed = routed || (preview.get(BlissProcessor::modRouteId(i, 0)) == 1.0f && preview.get(BlissProcessor::modRouteId(i, 1)) == 1.0f);
+                require(routed && preview.get("modOn") == 1.0f, "Dragging LFO 1 onto the cutoff did not add a route");
+                {
+                    auto stream = folderFor().getChildFile("dvd.bliss-device-popover.png").createOutputStream();
+                    if (stream) { stream->setPosition(0); stream->truncate(); }
+                    juce::PNGImageFormat png;
+                    require(stream && png.writeImageToStream(pages->snapshot(), *stream), "Unable to write the popover snapshot");
+                }
+                pages->showPage(DeviceEditor::Page::lab);
+                require(pages->getWidth() > 1000, "LAB did not open the classic editor");
+                pages->showPage(DeviceEditor::Page::voice);
+                preview.loadPreset(BlissProcessor::presetNames().size() - 1);
+                preview.state.state.removeProperty("romBank", nullptr);
+            }
+            std::unique_ptr<juce::AudioProcessorEditor> editor(new BlissEditor(preview));
             const auto click = [&](const char* title)
             {
                 for (auto* child : editor->getChildren())

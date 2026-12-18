@@ -1,5 +1,5 @@
 #include "Plugin.h"
-#include "Editor.h"
+#include "DeviceEditor.h"
 #include "RackPatches.h"
 #include <BinaryData.h>
 #include "ResponsePatches.h"
@@ -1718,5 +1718,5 @@ juce::String BlissProcessor::romLabel() const
         + juce::String(juce::CharPointer_UTF8(" \xc2\xb7 ")) + juce::String(romNumber()).paddedLeft('0', 3);
 }
 
-juce::AudioProcessorEditor* BlissProcessor::createEditor() { return new BlissEditor(*this); }
+juce::AudioProcessorEditor* BlissProcessor::createEditor() { return new DeviceEditor(*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BlissProcessor(); }

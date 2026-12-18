@@ -71,6 +71,8 @@ public:
     std::array<int, 5> heldKeys() const;
     bool importSample(const juce::File&);
     bool exportSample(const juce::File&);
+    const bliss::VoiceCard& voiceCard(int i) const { return engine.card(i); }
+    int voiceActivity(int i) const { return engine.cardActivity(i); }
 
     // Patch rom: 10 banks x 100. Bank 9 is the user bank.
     static bliss::Rom& rom();
