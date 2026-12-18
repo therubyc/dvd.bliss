@@ -460,6 +460,91 @@ void testSparkle()
                 "Disabled Sparkle altered dry playback");
 }
 
+float renderChord(BlissProcessor& patch, int blocks, float* firstHalf = nullptr)
+{
+    patch.prepareToPlay(rate, blockSize);
+    juce::AudioBuffer<float> block(2, blockSize);
+    juce::MidiBuffer midi;
+    for (int key : {48, 55, 58, 63})
+        midi.addEvent(juce::MidiMessage::noteOn(1, key, .85f), 0);
+    double sum = 0;
+    for (int i = 0; i < blocks; ++i)
+    {
+        patch.processBlock(block, midi);
+        midi.clear();
+        for (int c = 0; c < 2; ++c)
+            for (int s = 0; s < blockSize; ++s)
+            {
+                const float x = block.getSample(c, s);
+                require(std::isfinite(x) && std::abs(x) < 1.0f, "AGE/ERA render left the safe range");
+                sum += static_cast<double>(x) * x;
+            }
+        if (firstHalf != nullptr && i == blocks / 2)
+            *firstHalf = static_cast<float>(sum);
+    }
+    return static_cast<float>(std::sqrt(sum / (2.0 * blocks * blockSize)));
+}
+
+void testRomAgeEra()
+{
+    BlissProcessor patch;
+    require(patch.get("age") > .29f && patch.get("age") < .31f && patch.get("era") == 0.0f, "Unexpected AGE / ERA defaults");
+    // Every era and the extremes of AGE stay musical: audible, finite and below clipping.
+    for (float age : {0.0f, 1.0f})
+        for (int era = 0; era < 3; ++era)
+        {
+            patch.set("age", age);
+            patch.set("era", static_cast<float>(era));
+            const float level = renderChord(patch, 160);
+            require(level > .01f && level < .6f, "An AGE / ERA setting changed the level too much");
+        }
+    // AGE is global: a rom patch must not move it, and ERA follows the patch unless LOCK ERA is on.
+    const auto& rom = BlissProcessor::rom();
+    int filled = 0;
+    for (int bank = 0; bank < bliss::userBank; ++bank)
+        for (int n = 0; n < bliss::romPatches; ++n)
+            filled += rom.at(bank, n).empty() ? 0 : 1;
+    require(filled == 900, "The factory rom does not hold 9 x 100 patches");
+    patch.set("age", .77f);
+    patch.set("eraLock", 0.0f);
+    require(patch.loadRomPatch(2, 0), "Rom patch did not load");
+    require(std::abs(patch.get("age") - .77f) < .001f, "A rom patch changed the global AGE");
+    require(patch.get("era") == static_cast<float>(rom.at(2, 0).era), "A rom patch did not set its ERA");
+    for (const auto& [id, value] : rom.at(2, 0).values)
+        require(std::abs(patch.state.getParameter(id)->getValue() - value) < .002f, "Rom patch values did not arrive");
+    const auto captured = patch.capture("Again");
+    require(captured.values.size() == rom.at(2, 0).values.size(), "Capture does not match the loaded patch");
+    patch.set("eraLock", 1.0f);
+    patch.set("era", 2.0f);
+    int other = 0;
+    while (other < 99 && rom.at(7, other).era == 2)
+        ++other;
+    require(patch.loadRomPatch(7, other) && patch.get("era") == 2.0f, "LOCK ERA did not hold the era");
+    require(patch.romLabel().startsWith("BANK 7 BASS"), "Rom label is wrong");
+    juce::MemoryBlock saved;
+    patch.getStateInformation(saved);
+    BlissProcessor restored;
+    restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    require(restored.romBank() == 7 && restored.romNumber() == other && restored.get("eraLock") == 1.0f,
+            "Rom position did not survive state recall");
+    // A few patches from every bank play and stay clean.
+    for (int bank = 0; bank < bliss::userBank; ++bank)
+        for (int n : {0, 37, 99})
+        {
+            BlissProcessor player;
+            player.loadRomPatch(bank, n);
+            player.set("bpm", 124.0f);
+            const float level = renderChord(player, 200);
+            require(level > .003f, "A rom patch is silent");
+        }
+    // Empty user slots fall back to Init Synth.
+    if (rom.at(bliss::userBank, 99).empty())
+    {
+        require(patch.loadRomPatch(bliss::userBank, 99), "Empty user slot did not load");
+        require(patch.get("rack") == 1.0f && patch.get("mode") == 0.0f, "Empty user slot is not Init Synth");
+    }
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -626,6 +711,7 @@ int main(int argc, char** argv)
         testModulationMatrix();
         testGenreMaps();
         testSparkle();
+        testRomAgeEra();
         const bool bankDemo = argc > 2 && juce::String(argv[1]) == "--rack-demo";
         const bool sweepDemo = argc > 2 && juce::String(argv[1]) == "--sweep-demo";
         renderBank(6, 18, bankDemo ? juce::String::fromUTF8(argv[2]) : juce::String());
@@ -650,7 +736,7 @@ int main(int argc, char** argv)
             demonstration.applyGainRamp(demonstration.getNumSamples() - 24000, 24000, 1.0f, 0.0f);
             require(writer && writer->writeFromAudioSampleBuffer(demonstration, 0, demonstration.getNumSamples()), "Demo render failed");
         }
-        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads and expression matrix passed. Peak block RMS " << loudest << '\n';
+        std::cout << "MIDI, Read, Print, WAV, state recall, Stab, independent A/B sweeps, arp directions, print pads, expression matrix, AGE, ERA and rom passed. Peak block RMS " << loudest << '\n';
     }
     catch (const std::exception& e)
     {

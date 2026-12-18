@@ -56,6 +56,16 @@ private:
     juce::TextButton laneA {"A / CUTOFF"}, laneB {"B / MOD"};
     juce::ToggleButton driftEnabled {"Enable B"}, padsOnly {"Pads only"};
     juce::TextButton printStab {"PRINT STAB"};
+    // Rack-module style patch rom, ERA and the global AGE knob.
+    juce::ComboBox romBankBox, eraBox;
+    juce::TextButton romPrevious {"<"}, romNext {">"}, burnButton {"BURN"};
+    juce::Label romDisplay;
+    juce::Slider ageSlider;
+    juce::ToggleButton eraLock {"LOCK"};
+    std::unique_ptr<BlissProcessor::State::SliderAttachment> ageAttachment;
+    void stepRom(int bank, int number);
+    void refreshRom();
+    juce::String shownRom;
     std::array<juce::TextButton, 4> stabPads;
     int selectedPad = 0;
     struct Dial

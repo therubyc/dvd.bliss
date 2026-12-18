@@ -1,4 +1,50 @@
-# dvd.bliss 0.6.0
+# dvd.bliss 0.10.0
+
+## ROM, ERA und AGE (neu in 0.10)
+
+dvd.bliss arbeitet jetzt wie ein 90er-Rackmodul mit einem **ROM aus 10 Bänken mit je 100 Patches**. Die Bänke 0–8 sind ab Werk gefüllt (900 Patches), Bank 9 gehört dir.
+
+| Bank | Inhalt |
+| --- | --- |
+| 0 KEYS | Orgeln, Reeds, Tines und Mallets mit schnellem Anschlag |
+| 1 ROM | Glas, Vokale, Comb- und FM-artige Flächen |
+| 2 PADS | Langsame, breite Flächen |
+| 3 COMBI | Akkord-Stacks, bis COMBI mit vier Parts kommt |
+| 4 STRINGS | Ensembles und Oktavflächen |
+| 5 TRANCE | Arps, Gates und Leads |
+| 6 BELLS | Glocken, Comb- und Phaser-Mallets |
+| 7 BASS | Mono-Bässe |
+| 8 STABS | Kurze Akkord- und Brass-Hits |
+| 9 USER | Deine gebrannten Patches |
+
+Oben im Kopf wählst du die Bank, mit **<** und **>** blätterst du durch die Patches. **BURN** speichert den aktuellen Klang in die User-Bank (freier Platz oder der gerade geladene User-Platz). Die User-Bank liegt als Textdatei im Benutzerordner (`DVD/dvd.bliss/user-bank.txt`) und ist in jeder Instanz verfügbar. Ein leerer User-Platz lädt Init Synth.
+
+**ERA** gehört zum Patch und färbt die ganze Stimme nach der Engine:
+
+| ERA | Board | Klang |
+| --- | --- | --- |
+| 82 | Analog | Mehr Bauteil-Streuung und Drift, sanfte Sättigung, weiche Höhen |
+| 91 | Hybrid-ROM | 12 Bit bei 32 kHz mit dem typischen Aliasing, mittlere Streuung |
+| 98 | Workstation | Sauber, etwas heller und breiter, kaum Streuung |
+
+**LOCK** hält die ERA fest, wenn du Patches wechselst.
+
+**AGE** ist ein globaler Regler: Er gehört zur Instanz und wird von keinem Patch verändert. Jede der 16 Stimmen hat eine feste **Voice Card** mit eigenen Toleranzen für Stimmung (bis ±12 Cent), Cutoff (±8 %), Hüllkurvenzeiten (±12 %), Panorama und Drift. AGE bestimmt, wie stark diese Toleranzen wirken: bei 0 klingen alle Stimmen gleich, bei 30 % (Standard) leicht verschieden, bei 100 % wie ein altes Gerät. Ab 60 % kommen leises Netzbrummen und Rauschen dazu, nur solange etwas klingt. Weil die Stimmen der Reihe nach vergeben werden, klingt jeder Anschlag ein wenig anders.
+
+Hinweis: Mit AGE 30 % und ERA 82 klingen alte Projekte minimal anders als in 0.9. Für den alten Klang AGE auf 0 stellen.
+
+### Patch Burner
+
+Das Werks-ROM wird mit `Tools/Burner.cpp` erzeugt: Aus den handgebauten Seeds jeder Bank entstehen Varianten innerhalb der Bankregeln (z. B. PADS langsamer Attack, BASS dunkler Cutoff). Jede Variante wird gerendert und verworfen, wenn sie clippt, still ist oder zu ähnlich zu einem schon gebrannten Patch klingt (spektraler Fingerabdruck). Neu brennen:
+
+```
+cmake -S . -B build -DBLISS_BUILD_BURNER=ON
+cmake --build build --target bliss_burner
+./build/bliss_burner Resources/rom.dat
+```
+
+Das ROM wird neu gebrannt, sobald die neuen Engines (TINE, REED, WAVE, SUPER) dazukommen.
+
 
 ## Start playing
 

@@ -45,7 +45,21 @@ struct Controls
     float filterLfo = 0.0f, envAmount = 1.0f, envTime = 0.38f, keyTrack = 0.55f;
     ModSettings matrix;
     float ampDecay = .28f, ampSustain = 1.0f;
+    // Instrument character: AGE widens each voice card, ERA picks the decade the voice is built in.
+    float age = .3f;
+    int era = 1;
 };
+
+// Each voice slot is a "card" with its own fixed tolerances, like the calibration of an old voice board.
+struct VoiceCard
+{
+    float tune = 0.0f, cutoff = 0.0f, envelope = 0.0f, pan = 0.0f, drift = 0.0f;
+};
+
+// Spread of the voice cards per era (82 analog boards drift most, 98 rom boards least).
+constexpr std::array<float, 3> eraTolerance {1.35f, 1.0f, .55f};
+constexpr std::array<float, 3> eraDrive {1.0f, 1.0f, .94f};
+constexpr std::array<float, 3> eraDrift {1.6f, 1.0f, .55f};
 
 struct Partial
 {
@@ -67,6 +81,7 @@ struct Voice
     std::uint32_t noiseState = 1;
     float noiseColour = 0.0f;
     VoiceMod matrix;
+    int card = 0;
     bool gate = false;
 };
 
@@ -87,6 +102,32 @@ public:
         modWheel = channelPressure = 0.0f;
         polyPressure.fill(0.0f);
         ticks = 0;
+        nextCard = 0;
+        if (!cardsSeeded)
+            seedCards(0x5eed1993u);
+    }
+
+    // Rolls new tolerances for every card. The same seed always gives the same board.
+    void seedCards(std::uint32_t seed)
+    {
+        auto next = [&seed]
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            return static_cast<float>(seed >> 8) * (2.0f / 16777215.0f) - 1.0f;
+        };
+        for (auto& card : cards)
+            card = {next(), next(), next(), next(), .5f + .5f * next()};
+        cardsSeeded = true;
+    }
+
+    const VoiceCard& card(int index) const { return cards[static_cast<std::size_t>(index) % cards.size()]; }
+    static constexpr int cardCount() { return 16; }
+    int cardActivity(int index) const
+    {
+        const auto& v = voices[static_cast<std::size_t>(index) % voices.size()];
+        return v.gate ? 2 : v.env > .01f ? 1 : 0;
     }
 
     void chord(const std::array<float, 128>& target)
@@ -104,10 +145,20 @@ public:
             });
             if (current != voices.end())
                 continue;
-            current = std::min_element(voices.begin(), voices.end(), [](const Voice& a, const Voice& b)
+            // Every new note takes the next quiet card, so repeated notes land on different voices.
+            current = voices.end();
+            for (std::size_t k = 0; k < voices.size() && current == voices.end(); ++k)
             {
-                return (a.env + (a.gate ? 2.0f : 0.0f)) < (b.env + (b.gate ? 2.0f : 0.0f));
-            });
+                auto candidate = voices.begin() + static_cast<std::ptrdiff_t>((nextCard + k) % voices.size());
+                if (!candidate->gate && candidate->env < .02f)
+                    current = candidate;
+            }
+            if (current == voices.end())
+                current = std::min_element(voices.begin(), voices.end(), [](const Voice& a, const Voice& b)
+                {
+                    return (a.env + (a.gate ? 2.0f : 0.0f)) < (b.env + (b.gate ? 2.0f : 0.0f));
+                });
+            nextCard = static_cast<std::size_t>(current - voices.begin() + 1) % voices.size();
             const float oscPhase = current->p1;
             *current = {};
             current->note = note;
@@ -121,6 +172,7 @@ public:
             current->rackLfo = current->p2;
             current->matrix.lfos[0].random = current->noiseState;
             current->matrix.lfos[1].random = current->noiseState ^ 0xb5297a4du;
+            current->card = static_cast<int>(current - voices.begin());
             current->gate = true;
             for (std::size_t h = 0; h < current->detectorStep.size(); ++h)
                 current->detectorStep[h] = current->frequency * static_cast<float>(h + 1) * 8.0f / rate;
@@ -192,9 +244,9 @@ public:
         const float slew = 1.0f / (1.0f + rate * sweepSeconds);
         sweep += slew * (targetSweep - sweep);
         const float position = std::pow(std::clamp(sweep, 0.0f, 1.0f), c.curve);
-        const float attack = 1.0f / (1.0f + c.attack * rate * 0.25f);
-        const float release = 1.0f / (1.0f + c.release * rate * 0.22f);
-        const float decay = 1.0f / (1.0f + c.ampDecay * rate * .22f);
+        const float attackBase = 1.0f / (1.0f + c.attack * rate * 0.25f);
+        const float releaseBase = 1.0f / (1.0f + c.release * rate * 0.22f);
+        const float decayBase = 1.0f / (1.0f + c.ampDecay * rate * .22f);
         const float cutoff = std::clamp(c.cutoff * std::pow(c.top / c.cutoff, position), 45.0f, rate * 0.18f);
         const float g = std::tan(3.14159265f * cutoff / rate);
         const float secondCutoff = std::min(cutoff * mix(1.7f, 2.35f, position), rate * 0.19f);
@@ -205,6 +257,10 @@ public:
         const float contourStep = 1.0f / (rate * c.envTime);
         const float modSlew = 1.0f / (1.0f + rate * .0025f);
         const float modElapsed = 8.0f / rate;
+        const auto era = static_cast<std::size_t>(std::clamp(c.era, 0, 2));
+        const float tolerance = std::clamp(c.age, 0.0f, 1.0f) * eraTolerance[era];
+        const float driftScale = c.drift * eraDrift[era];
+        float activity = 0.0f;
         std::array<float, 2> result {};
         for (auto& v : voices)
         {
@@ -212,6 +268,14 @@ public:
                 continue;
             const bool ampGate = v.gate && (c.stabGate <= 0.0f || v.age < c.stabGate);
             v.age += 1.0f / rate;
+            const auto& vc = cards[static_cast<std::size_t>(v.card) % cards.size()];
+            // Card tolerances: envelope speed up to +-12 %, cutoff up to +-8 %, pitch up to +-12 cent.
+            const float envScale = 1.0f + .12f * vc.envelope * tolerance;
+            const float cardRatio = std::exp2((vc.tune * 12.0f * tolerance) / 1200.0f);
+            const float cardCutoff = std::exp2(.111f * vc.cutoff * tolerance);
+            const float attack = tolerance > 0.0f ? 1.0f / (1.0f + c.attack * envScale * rate * 0.25f) : attackBase;
+            const float release = tolerance > 0.0f ? 1.0f / (1.0f + c.release * envScale * rate * 0.22f) : releaseBase;
+            const float decay = tolerance > 0.0f ? 1.0f / (1.0f + c.ampDecay * envScale * rate * .22f) : decayBase;
             const bool attacking = c.ampSustain >= .999f || v.age <= c.attack;
             const float target = ampGate ? (attacking ? 1.0f : c.ampSustain) : 0.0f;
             v.env += (ampGate ? (attacking ? attack : decay) : release) * (target - v.env);
@@ -239,9 +303,10 @@ public:
             }
             const float pitchRatio = c.matrix.active ? std::exp2(mod(ModTarget::pitch)) : 1.0f;
             const float pitchB = c.matrix.active ? std::exp2(mod(ModTarget::pitchB)) : 1.0f;
-            const float d1 = std::clamp(v.frequency * pitchRatio * (1.0f + lfo * c.drift * 0.004f) / rate, 0.00001f, 0.45f);
-            const float d2 = std::clamp(d1 * pitchB * (c.rack ? rackTune * (1.0f - lfo * c.drift * 0.004f)
-                                                    : (1.003f - lfo * c.drift * 0.005f)), 0.00001f, 0.45f);
+            const float cardDrift = 1.0f + lfo * vc.drift * tolerance * .0025f;
+            const float d1 = std::clamp(v.frequency * pitchRatio * cardRatio * cardDrift * (1.0f + lfo * driftScale * 0.004f) / rate, 0.00001f, 0.45f);
+            const float d2 = std::clamp(d1 * pitchB * (c.rack ? rackTune * (1.0f - lfo * driftScale * 0.004f)
+                                                    : (1.003f - lfo * driftScale * 0.005f)), 0.00001f, 0.45f);
             v.p1 = wrap(v.p1 + d1);
             v.p2 = wrap(v.p2 + d2);
             if (c.rack)
@@ -302,15 +367,16 @@ public:
                 v.noiseColour += std::min(.95f, 26000.0f / rate) * (white - v.noiseColour);
                 oscillator = mix(oscillator, v.noiseColour * .85f, noise);
             }
-            const float input = soft((oscillator + c.texture * harmonic) * (0.65f + 2.65f * c.drive));
+            const float input = soft((oscillator + c.texture * harmonic) * (0.65f + 2.65f * c.drive) * eraDrive[era]);
             const float cutoffOctaves = 4.0f * mod(ModTarget::cutoff);
-            const float voiceCutoff = cutoffOctaves == 0.0f ? cutoff
-                : std::clamp(cutoff * std::exp2(cutoffOctaves), 45.0f, rate * .18f);
+            const bool cardMoves = tolerance > 0.0f && vc.cutoff != 0.0f;
+            const float voiceCutoff = cutoffOctaves == 0.0f && !cardMoves ? cutoff
+                : std::clamp(cutoff * cardCutoff * std::exp2(cutoffOctaves), 45.0f, rate * .18f);
             const float voiceResonance = std::clamp(c.resonance + .68f * mod(ModTarget::resonance), 0.0f, 1.0f);
             const float voiceFeedback = std::clamp(c.feedback + .75f * mod(ModTarget::feedback), 0.0f, 1.0f);
             const float voiceCombPitch = c.combSemitones + 24.0f * mod(ModTarget::combPitch);
             const float voiceDamping = c.matrix.active ? mix(1.65f, .23f, voiceResonance) : damping;
-            float voiceG = cutoffOctaves == 0.0f ? g : std::tan(3.14159265f * voiceCutoff / rate);
+            float voiceG = cutoffOctaves == 0.0f && !cardMoves ? g : std::tan(3.14159265f * voiceCutoff / rate);
             if (c.rack)
             {
                 if (measure || v.rackCutoff == 0.0f)
@@ -356,8 +422,9 @@ public:
                     v.real[h] += window * (output * std::cos(phase) - v.real[h]);
                     v.imag[h] += window * (output * std::sin(phase) - v.imag[h]);
                 }
+            activity = std::max(activity, v.env);
             const float spread = std::clamp(0.023f * static_cast<float>((v.note * 7) % 17 - 8)
-                                            + .68f * mod(ModTarget::pan), -.79f, .79f);
+                                            + .1f * vc.pan * tolerance + .68f * mod(ModTarget::pan), -.79f, .79f);
             result[0] += output * (0.79f - spread);
             result[1] += output * (0.79f + spread);
         }
@@ -379,6 +446,19 @@ public:
                 result[0] += signal * pan;
                 result[1] += signal * (1.7f - pan);
             }
+        }
+        // An old board hums and hisses a little, only while it plays (AGE above 60 %).
+        const float worn = std::clamp((c.age - .6f) / .4f, 0.0f, 1.0f) * activity;
+        if (worn > 0.0f)
+        {
+            humPhase = wrap(humPhase + 50.0f / rate);
+            hissState ^= hissState << 13;
+            hissState ^= hissState >> 17;
+            hissState ^= hissState << 5;
+            const float hiss = static_cast<float>(hissState >> 8) * (2.0f / 16777215.0f) - 1.0f;
+            const float floor = worn * (.0016f * std::sin(circle * humPhase) + .0011f * hiss);
+            result[0] += floor;
+            result[1] += floor;
         }
         dark += 0.0004f * ((result[0] + result[1]) * 0.5f - dark);
         return {result[0] - dark, result[1] - dark};
@@ -502,6 +582,11 @@ private:
     std::vector<float> combMemory;
     std::size_t combStride = 0;
     std::array<Voice, 16> voices {};
+    std::array<VoiceCard, 16> cards {};
+    std::size_t nextCard = 0;
+    bool cardsSeeded = false;
+    float humPhase = 0.0f;
+    std::uint32_t hissState = 0x2545f491u;
     std::array<Partial, 15> partials {};
     std::array<int, 5> harmonicChord {};
     float rate = 48000.0f, sweep = 0.0f, readEnvelope = 0.0f, dark = 0.0f;
