@@ -6,6 +6,7 @@
 #include <vector>
 #include "Sweep.h"
 #include "ModMatrix.h"
+#include "Engines.h"
 
 namespace bliss
 {
@@ -48,6 +49,9 @@ struct Controls
     // Instrument character: AGE widens each voice card, ERA picks the decade the voice is built in.
     float age = .3f;
     int era = 1;
+    // Voice engine (VA = classic DCO pair) and its four knobs.
+    int engine = 0;
+    std::array<float, 4> engineKnobs {.5f, .5f, .5f, .5f};
 };
 
 // Each voice slot is a "card" with its own fixed tolerances, like the calibration of an old voice board.
@@ -83,6 +87,7 @@ struct Voice
     VoiceMod matrix;
     int card = 0;
     bool gate = false;
+    EngineVoice engine;
 };
 
 class Engine
@@ -174,6 +179,7 @@ public:
             current->matrix.lfos[1].random = current->noiseState ^ 0xb5297a4du;
             current->card = static_cast<int>(current - voices.begin());
             current->gate = true;
+            startEngine(current->engine, current->noiseState * 2654435761u + 17u);
             for (std::size_t h = 0; h < current->detectorStep.size(); ++h)
                 current->detectorStep[h] = current->frequency * static_cast<float>(h + 1) * 8.0f / rate;
         }
@@ -356,8 +362,12 @@ public:
             const float ring = std::clamp(c.ringMix + mod(ModTarget::ring), 0.0f, 1.0f);
             const float noise = std::clamp(c.noiseMix + mod(ModTarget::noise), 0.0f, 1.0f);
             float oscillator = mix(a, b, blend);
+            const bool engineVoice = c.engine > 0 && c.engine < static_cast<int>(engineNames.size());
+            if (engineVoice)
+                oscillator = renderEngine(v.engine, {static_cast<EngineType>(c.engine), c.engineKnobs, v.p1, d1, v.velocity,
+                                                     static_cast<float>(v.note), lfo, rate});
             if (ring > 0.0f)
-                oscillator = mix(oscillator, a * b, ring);
+                oscillator = mix(oscillator, engineVoice ? oscillator * b : a * b, ring);
             if (noise > 0.0f)
             {
                 v.noiseState ^= v.noiseState << 13;
@@ -424,7 +434,8 @@ public:
                 }
             activity = std::max(activity, v.env);
             const float spread = std::clamp(0.023f * static_cast<float>((v.note * 7) % 17 - 8)
-                                            + .1f * vc.pan * tolerance + .68f * mod(ModTarget::pan), -.79f, .79f);
+                                            + .1f * vc.pan * tolerance + .68f * mod(ModTarget::pan)
+                                            + (engineVoice ? v.engine.pan : 0.0f), -.79f, .79f);
             result[0] += output * (0.79f - spread);
             result[1] += output * (0.79f + spread);
         }

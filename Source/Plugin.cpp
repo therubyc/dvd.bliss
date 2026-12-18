@@ -315,6 +315,28 @@ BlissProcessor::State::ParameterLayout BlissProcessor::layout()
     parameters.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("era", 9), "Era",
         juce::StringArray {"82", "91", "98"}, 0));
     parameters.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID("eraLock", 9), "Lock era", false));
+    {
+        juce::StringArray engines;
+        for (auto name : bliss::engineNames)
+            engines.add(name);
+        parameters.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("engine", 10), "Voice engine", engines, 0));
+        for (int i = 0; i < 4; ++i)
+            parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID("engine" + juce::String(i + 1), 10),
+                "Engine knob " + juce::String(i + 1), juce::NormalisableRange<float>(0, 1, .001f), .5f));
+    }
+    const auto rackAmount = [&](const char* id, const char* label, float start)
+    {
+        parameters.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(id, 10), label,
+            juce::NormalisableRange<float>(0, 1, .001f), start));
+    };
+    rackAmount("fxDrive", "Rack drive", 0);
+    rackAmount("fxEnsemble", "Rack ensemble", 0);
+    rackAmount("fxDelay", "Rack delay mix", 0);
+    parameters.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("fxDelayTime", 10), "Rack delay time",
+        juce::StringArray {"1/16", "1/8", "1/8 D", "1/4", "1/4 D", "1/2"}, 2));
+    rackAmount("fxFeedback", "Rack delay feedback", .35f);
+    rackAmount("fxReverb", "Rack reverb mix", 0);
+    rackAmount("fxSize", "Rack reverb size", .55f);
     return parameters;
 }
 
@@ -351,6 +373,9 @@ BlissProcessor::BlissProcessor()
     }
     ageParam = state.getRawParameterValue("age");
     eraParam = state.getRawParameterValue("era");
+    engineParam = state.getRawParameterValue("engine");
+    for (int i = 0; i < 4; ++i)
+        engineKnobParams[static_cast<std::size_t>(i)] = state.getRawParameterValue("engine" + juce::String(i + 1));
     loadPreset(presetNames().size() - 1);
 }
 
@@ -633,6 +658,9 @@ BlissProcessor::Block BlissProcessor::settings() const
     c.ampDecay = value(ampDecay);
     c.age = ageParam->load(std::memory_order_relaxed);
     c.era = static_cast<int>(eraParam->load(std::memory_order_relaxed));
+    c.engine = static_cast<int>(engineParam->load(std::memory_order_relaxed));
+    for (std::size_t i = 0; i < c.engineKnobs.size(); ++i)
+        c.engineKnobs[i] = engineKnobParams[i]->load(std::memory_order_relaxed);
     c.ampSustain = value(ampSustain);
     c.rack = value(rack) > 0.5f;
     c.wavePair = static_cast<int>(value(pair));
@@ -704,6 +732,14 @@ BlissProcessor::Block BlissProcessor::settings() const
     b.sampleMode = static_cast<int>(value(sampleMode));
     b.beatsPerSlot = std::exp2(value(slotLength));
     b.bpm = value(bpm);
+    const auto raw = [this](const char* id) { return state.getRawParameterValue(id)->load(std::memory_order_relaxed); };
+    b.rack.drive = raw("fxDrive");
+    b.rack.ensemble = raw("fxEnsemble");
+    b.rack.delayMix = raw("fxDelay");
+    b.rack.delayBeats = bliss::fxDelayBeats[static_cast<std::size_t>(juce::jlimit(0, 5, static_cast<int>(raw("fxDelayTime"))))];
+    b.rack.delayFeedback = raw("fxFeedback") * .9f;
+    b.rack.reverbMix = raw("fxReverb");
+    b.rack.reverbSize = raw("fxSize");
     b.bass = value(bass) >= 0.5f;
     b.autoRead = value(autoRead) >= 0.5f;
     b.stabs = value(stabs) >= 0.5f;
@@ -734,6 +770,7 @@ void BlissProcessor::prepareToPlay(double sampleRate, int)
     stabPads.prepare(rate);
     sparkle.prepare(static_cast<float>(rate));
     eraStage.prepare(rate);
+    fxRack.prepare(rate);
     arpTick = std::numeric_limits<long long>::min();
     arpStep = 0;
     arpOpened = false;
@@ -1221,6 +1258,7 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
     }
 
+    b.rack.bpm = b.bpm;
     const double beatDelta = b.bpm / (rate * 60.0);
     if (useHost != hostClock || (useHost && std::abs(beat - localBeat) > 0.12))
     {
@@ -1355,6 +1393,7 @@ void BlissProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         auto wetOutput = effects(dry, b);
         wetOutput[0] += shimmer[0];
         wetOutput[1] += shimmer[1];
+        wetOutput = fxRack.process(wetOutput, b.rack);
         // Keep the instrument transparent at ordinary pad levels and contain outliers.
         left[i] = wetOutput[0] / (1.0f + 0.24f * std::abs(wetOutput[0]));
         right[i] = wetOutput[1] / (1.0f + 0.24f * std::abs(wetOutput[1]));

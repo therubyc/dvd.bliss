@@ -1,6 +1,7 @@
 #pragma once
 #include "Engine.h"
 #include "Era.h"
+#include "FxRack.h"
 #include "Rom.h"
 #include "Sparkle.h"
 #include "ChordMaps.h"
@@ -109,6 +110,7 @@ private:
         bool bass, autoRead, stabs;
         float sampleLevel, sparkleLevel, sparkleSpan;
         bool sparkleScatter;
+        bliss::FxSettings rack;
     };
     struct Round
     {
@@ -139,8 +141,11 @@ private:
     bliss::Engine engine;
     bliss::Sparkle sparkle;
     bliss::EraStage eraStage;
+    bliss::FxRack fxRack;
     std::atomic<float>* ageParam = nullptr;
     std::atomic<float>* eraParam = nullptr;
+    std::atomic<float>* engineParam = nullptr;
+    std::array<std::atomic<float>*, 4> engineKnobParams {};
     PrintPads stabPads;
     bool padAudioAccess = false, arpOpened = false;
     unsigned reservedPadNotes = 0;
