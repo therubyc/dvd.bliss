@@ -77,7 +77,7 @@ private:
         float position = static_cast<float>(head) - delay;
         if (position < 0.0f)
             position += static_cast<float>(line.size());
-        const auto index = static_cast<std::size_t>(position);
+        const auto index = std::min(static_cast<std::size_t>(position), line.size() - 1);
         const auto next = index + 1 == line.size() ? 0 : index + 1;
         return line[index] + (line[next] - line[index]) * (position - static_cast<float>(index));
     }

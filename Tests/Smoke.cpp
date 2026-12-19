@@ -763,6 +763,55 @@ void renderSeqDemo(const juce::String& destination)
     require(writer && writer->writeFromAudioSampleBuffer(out, 0, out.getNumSamples()), "Seq demo render failed");
 }
 
+// Two fresh instances fed the same notes must give the same samples. Reports where they part,
+// and which setting makes the difference go away.
+std::vector<float> renderPadRun(const std::function<void(BlissProcessor&)>& setup, int blocks)
+{
+    BlissProcessor patch;
+    patch.loadPreset(0);
+    setup(patch);
+    patch.prepareToPlay(rate, blockSize);
+    patch.set("bpm", 120.0f);
+    juce::AudioBuffer<float> block(2, blockSize);
+    block.clear();
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.9f), 100);
+    std::vector<float> out;
+    out.reserve(static_cast<std::size_t>(blocks * blockSize));
+    for (int i = 0; i < blocks; ++i)
+    {
+        patch.processBlock(block, midi);
+        midi.clear();
+        if (i == 161)
+            patch.readRequested = true;
+        for (int s = 0; s < blockSize; ++s)
+            out.push_back(block.getSample(0, s));
+    }
+    return out;
+}
+
+long long firstDifference(const std::vector<float>& a, const std::vector<float>& b)
+{
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i] && !(std::isnan(a[i]) && std::isnan(b[i])))
+            return static_cast<long long>(i);
+    return -1;
+}
+
+void testDeterminism()
+{
+    // Regression: the chorus tap could land exactly on the buffer length and read past it (macOS, random output).
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        const auto a = renderPadRun([](BlissProcessor&) {}, 1601), b = renderPadRun([](BlissProcessor&) {}, 1601);
+        const auto at = firstDifference(a, b);
+        if (at >= 0)
+            std::cout << "Determinism: runs part at sample " << at << ": " << a[static_cast<std::size_t>(at)] << " vs "
+                      << b[static_cast<std::size_t>(at)] << '\n';
+        require(at < 0, "Two identical runs gave different samples");
+    }
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -964,6 +1013,7 @@ int main(int argc, char** argv)
             require(preview.get("mode") == 0.0f, "Chord switch did not restore direct MIDI");
             return 0;
         }
+        testDeterminism();
         BlissProcessor patch;
         patch.prepareToPlay(rate, blockSize);
         require(patch.get("mode") == 0.0f && patch.get("drawOn") == 0.0f
@@ -1003,6 +1053,8 @@ int main(int argc, char** argv)
                     demonstration.copyFrom(c, offset, block, c, 0, blockSize);
             offset += blockSize;
         }
+        if (!(loudest > 0.01f && loudest < 0.8f))
+            std::cout << "Pad output level " << loudest << '\n';
         require(loudest > 0.01f && loudest < 0.8f, "Unexpected pad output level");
         require(visitedB, "Clock did not reach B");
         require(resonated, "Read captured no resonance");
