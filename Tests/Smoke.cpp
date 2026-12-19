@@ -763,11 +763,13 @@ void renderSeqDemo(const juce::String& destination)
     require(writer && writer->writeFromAudioSampleBuffer(out, 0, out.getNumSamples()), "Seq demo render failed");
 }
 
-// Two fresh instances fed the same notes must give the same samples. Reports where they part.
-std::vector<float> renderPadRun()
+// Two fresh instances fed the same notes must give the same samples. Reports where they part,
+// and which setting makes the difference go away.
+std::vector<float> renderPadRun(const std::function<void(BlissProcessor&)>& setup, int blocks)
 {
     BlissProcessor patch;
     patch.loadPreset(0);
+    setup(patch);
     patch.prepareToPlay(rate, blockSize);
     patch.set("bpm", 120.0f);
     juce::AudioBuffer<float> block(2, blockSize);
@@ -775,8 +777,8 @@ std::vector<float> renderPadRun()
     juce::MidiBuffer midi;
     midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.9f), 100);
     std::vector<float> out;
-    out.reserve(1601 * blockSize);
-    for (int i = 0; i <= 1600; ++i)
+    out.reserve(static_cast<std::size_t>(blocks * blockSize));
+    for (int i = 0; i < blocks; ++i)
     {
         patch.processBlock(block, midi);
         midi.clear();
@@ -788,22 +790,58 @@ std::vector<float> renderPadRun()
     return out;
 }
 
+long long firstDifference(const std::vector<float>& a, const std::vector<float>& b)
+{
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i] && !(std::isnan(a[i]) && std::isnan(b[i])))
+            return static_cast<long long>(i);
+    return -1;
+}
+
 void testDeterminism()
 {
-    const auto a = renderPadRun(), b = renderPadRun();
-    float loudestA = 0.0f, loudestB = 0.0f;
-    std::size_t first = a.size();
-    for (std::size_t i = 0; i < a.size(); ++i)
+    const std::vector<std::pair<const char*, std::function<void(BlissProcessor&)>>> setups {
+        {"preset", [](BlissProcessor&) {}},
+        {"depth 0", [](BlissProcessor& p) { p.set("depth", 0); }},
+        {"sparkle 0", [](BlissProcessor& p) { p.set("sparkleMix", 0); }},
+        {"drive 0", [](BlissProcessor& p) { p.set("drive", 0); }},
+        {"res 0", [](BlissProcessor& p) { p.set("res", 0); }},
+        {"rack off", [](BlissProcessor& p) { p.set("rack", 0); }},
+        {"age 0", [](BlissProcessor& p) { p.set("age", 0); }},
+        {"era 98", [](BlissProcessor& p) { p.set("era", 2); }},
+        {"chords off", [](BlissProcessor& p) { p.set("mode", 0); }},
+        {"texture 0", [](BlissProcessor& p) { p.set("texture", 0); }},
+        {"read level 0", [](BlissProcessor& p) { p.set("readLevel", 0); }},
+        {"core lp24", [](BlissProcessor& p) { p.set("core", static_cast<float>(bliss::FilterCore::low24)); }}};
+    bool any = false;
+    for (const auto& [name, setup] : setups)
     {
-        loudestA = std::max(loudestA, std::abs(a[i]));
-        loudestB = std::max(loudestB, std::abs(b[i]));
-        if (first == a.size() && a[i] != b[i])
-            first = i;
+        int parted = 0;
+        long long where = -1;
+        for (int attempt = 0; attempt < 4; ++attempt)
+        {
+            const auto a = renderPadRun(setup, 90), b = renderPadRun(setup, 90);
+            const auto at = firstDifference(a, b);
+            if (at >= 0)
+            {
+                ++parted;
+                where = at;
+            }
+        }
+        if (parted > 0)
+        {
+            any = true;
+            std::cout << "Determinism: '" << name << "' parted " << parted << " of 4 times, at sample " << where << '\n';
+        }
+        else
+            std::cout << "Determinism: '" << name << "' stable\n";
     }
-    if (first != a.size())
-        std::cout << "Determinism: runs part at sample " << first << " (block " << first / blockSize << "): "
-                  << a[first] << " vs " << b[first] << ", peaks " << loudestA << " / " << loudestB << '\n';
-    require(first == a.size(), "Two identical runs gave different samples");
+    const auto a = renderPadRun([](BlissProcessor&) {}, 1601), b = renderPadRun([](BlissProcessor&) {}, 1601);
+    const auto at = firstDifference(a, b);
+    if (at >= 0)
+        std::cout << "Determinism: long runs part at sample " << at << ": " << a[static_cast<std::size_t>(at)] << " vs "
+                  << b[static_cast<std::size_t>(at)] << '\n';
+    require(!any && at < 0, "Two identical runs gave different samples");
 }
 
 void testGenreMaps()
