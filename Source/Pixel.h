@@ -33,21 +33,28 @@ struct Text
 class Canvas
 {
 public:
-    Canvas() : image(juce::Image::ARGB, W, H, true) {}
+    // A software image: its pixels stay where they are while we draw. Native images (CoreGraphics on macOS,
+    // Direct2D on Windows) only commit writes made while a BitmapData is alive, so the bitmap is held open
+    // from begin() to end().
+    Canvas() : image(juce::Image::ARGB, W, H, true, juce::SoftwareImageType()) {}
 
     void begin()
     {
         texts.clear();
-        juce::Image::BitmapData data(image, juce::Image::BitmapData::writeOnly);
-        pixels = data.data;
-        stride = data.lineStride;
-        pixelStride = data.pixelStride;
+        bitmap = std::make_unique<juce::Image::BitmapData>(image, juce::Image::BitmapData::writeOnly);
+        pixels = bitmap->data;
+        stride = bitmap->lineStride;
+        pixelStride = bitmap->pixelStride;
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x)
                 put(x, y, ((x - 2) % 4 == 0 && (y - 2) % 4 == 0) ? col::dot : col::desk);
     }
 
-    void end() { pixels = nullptr; }
+    void end()
+    {
+        pixels = nullptr;
+        bitmap.reset();
+    }
 
     const juce::Image& picture() const { return image; }
     const std::vector<Text>& labels() const { return texts; }
@@ -363,6 +370,7 @@ private:
     }
 
     juce::Image image;
+    std::unique_ptr<juce::Image::BitmapData> bitmap;
     juce::uint8* pixels = nullptr;
     int stride = 0, pixelStride = 4;
     std::vector<Text> texts;
