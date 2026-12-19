@@ -27,6 +27,17 @@ jobs:
       - run: cmake -S . -B build -DBLISS_BUILD_SMOKE=ON ${{ matrix.config }}
       - run: cmake --build build --config Release --parallel 3
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Repeat smoke (catches results that change from run to run)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          smoke=$(find build -type f \( -name bliss_smoke -o -name bliss_smoke.exe \) | head -1)
+          failed=0
+          for i in 1 2 3 4 5 6 7 8; do
+            if ! out=$("$smoke" 2>&1); then failed=$((failed+1)); echo "run $i failed:"; echo "$out" | tail -5; fi
+          done
+          echo "$failed of 8 repeated runs failed"
+          test "$failed" -eq 0
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh

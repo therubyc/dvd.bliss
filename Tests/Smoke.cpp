@@ -763,6 +763,49 @@ void renderSeqDemo(const juce::String& destination)
     require(writer && writer->writeFromAudioSampleBuffer(out, 0, out.getNumSamples()), "Seq demo render failed");
 }
 
+// Two fresh instances fed the same notes must give the same samples. Reports where they part.
+std::vector<float> renderPadRun()
+{
+    BlissProcessor patch;
+    patch.loadPreset(0);
+    patch.prepareToPlay(rate, blockSize);
+    patch.set("bpm", 120.0f);
+    juce::AudioBuffer<float> block(2, blockSize);
+    block.clear();
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.9f), 100);
+    std::vector<float> out;
+    out.reserve(1601 * blockSize);
+    for (int i = 0; i <= 1600; ++i)
+    {
+        patch.processBlock(block, midi);
+        midi.clear();
+        if (i == 161)
+            patch.readRequested = true;
+        for (int s = 0; s < blockSize; ++s)
+            out.push_back(block.getSample(0, s));
+    }
+    return out;
+}
+
+void testDeterminism()
+{
+    const auto a = renderPadRun(), b = renderPadRun();
+    float loudestA = 0.0f, loudestB = 0.0f;
+    std::size_t first = a.size();
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        loudestA = std::max(loudestA, std::abs(a[i]));
+        loudestB = std::max(loudestB, std::abs(b[i]));
+        if (first == a.size() && a[i] != b[i])
+            first = i;
+    }
+    if (first != a.size())
+        std::cout << "Determinism: runs part at sample " << first << " (block " << first / blockSize << "): "
+                  << a[first] << " vs " << b[first] << ", peaks " << loudestA << " / " << loudestB << '\n';
+    require(first == a.size(), "Two identical runs gave different samples");
+}
+
 void testGenreMaps()
 {
     BlissProcessor patch;
@@ -964,6 +1007,7 @@ int main(int argc, char** argv)
             require(preview.get("mode") == 0.0f, "Chord switch did not restore direct MIDI");
             return 0;
         }
+        testDeterminism();
         BlissProcessor patch;
         patch.prepareToPlay(rate, blockSize);
         require(patch.get("mode") == 0.0f && patch.get("drawOn") == 0.0f
@@ -1003,6 +1047,8 @@ int main(int argc, char** argv)
                     demonstration.copyFrom(c, offset, block, c, 0, blockSize);
             offset += blockSize;
         }
+        if (!(loudest > 0.01f && loudest < 0.8f))
+            std::cout << "Pad output level " << loudest << '\n';
         require(loudest > 0.01f && loudest < 0.8f, "Unexpected pad output level");
         require(visitedB, "Clock did not reach B");
         require(resonated, "Read captured no resonance");
