@@ -1379,11 +1379,13 @@ std::array<float, 2> BlissProcessor::effects(std::array<float, 2> dry, const Blo
     fxPhase = bliss::wrap(fxPhase + static_cast<float>((b.fx == 0 ? 0.33 : 0.19) / rate));
     auto tap = [&](int channel, float seconds)
     {
+        // A tap a hair behind the head wraps to exactly the buffer length in float: keep the index inside.
+        const int length = delay.getNumSamples();
         float offset = static_cast<float>(delayHead) - seconds * static_cast<float>(rate);
         if (offset < 0)
-            offset += static_cast<float>(delay.getNumSamples());
-        const int i = static_cast<int>(offset);
-        const int j = (i + 1) % delay.getNumSamples();
+            offset += static_cast<float>(length);
+        const int i = std::min(static_cast<int>(offset), length - 1);
+        const int j = (i + 1) % length;
         return bliss::mix(delay.getSample(channel, i), delay.getSample(channel, j), offset - static_cast<float>(i));
     };
     const float lfo = std::sin(bliss::circle * fxPhase);
